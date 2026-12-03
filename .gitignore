@@ -1,0 +1,17 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+dist-single/
+
+# Local scan samples & internal checkpoints
+samples/
+CHECKPOINT.md
+*.vk4
+*.vk6
+
+# Environment & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.log

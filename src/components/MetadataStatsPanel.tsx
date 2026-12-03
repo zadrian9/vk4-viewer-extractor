@@ -1,0 +1,119 @@
+import React, { useState } from 'react';
+import { BarChart3, ChevronDown, ChevronRight, Info } from 'lucide-react';
+import { ProcessedScan, Vk4Metadata } from '../types/vk4';
+import { unitLabel } from '../core/processing';
+
+interface MetadataStatsPanelProps {
+  metadata: Vk4Metadata;
+  processed: ProcessedScan;
+}
+
+export const MetadataStatsPanel: React.FC<MetadataStatsPanelProps> = ({
+  metadata,
+  processed,
+}) => {
+  const [metaOpen, setMetaOpen] = useState(false);
+  const { stats, unit, width, height, xStep, yStep } = processed;
+  const uLabel = unitLabel(unit);
+  const validPct =
+    stats.totalCount > 0 ? ((stats.validCount / stats.totalCount) * 100).toFixed(1) : '0.0';
+
+  const fmt = (v: number) =>
+    Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.01)
+      ? v.toExponential(3)
+      : v.toFixed(3);
+
+  return (
+    <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+      {/* Surface Metrology Stats */}
+      <div>
+        <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-slate-300 mb-2">
+          <BarChart3 className="w-3.5 h-3.5 text-sky-400" />
+          <span>
+            Surface Stats (<span className="normal-case">{uLabel}</span>)
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums">
+          {[
+            { label: 'Sz (Peak-Valley)', val: fmt(stats.sz) },
+            { label: 'Sa (Roughness)', val: fmt(stats.sa) },
+            { label: 'Sq (RMS)', val: fmt(stats.sq) },
+            { label: 'Mean Z', val: fmt(stats.mean) },
+            { label: 'Min Z', val: fmt(stats.min) },
+            { label: 'Max Z', val: fmt(stats.max) },
+            { label: 'Valid Pixels', val: `${validPct}%` },
+            { label: 'Output Grid', val: `${width}×${height}` },
+          ].map((item) => (
+            <div
+              key={item.label}
+              className="p-2 rounded bg-slate-950/60 border border-slate-800/80"
+            >
+              <div className="text-[10px] font-sans text-slate-400 truncate">{item.label}</div>
+              <div className="text-slate-100 font-semibold mt-0.5">{item.val}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-1.5 px-2 py-1.5 rounded bg-slate-950/40 border border-slate-800/60 font-mono tabular-nums text-[11px] text-slate-400">
+          FOV: {((width - 1) * xStep).toFixed(1)} × {((height - 1) * yStep).toFixed(1)} {uLabel}
+          <br />
+          Step: {xStep.toFixed(4)} × {yStep.toFixed(4)} {uLabel}/px
+        </div>
+      </div>
+
+      {/* Collapsible Scan Hardware Metadata */}
+      <div>
+        <button
+          onClick={() => setMetaOpen((o) => !o)}
+          className="w-full flex items-center justify-between gap-2 py-1 px-1.5 rounded hover:bg-slate-800/60 transition cursor-pointer"
+        >
+          <span className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-slate-300">
+            <Info className="w-3.5 h-3.5 text-sky-400" />
+            <span>VK4 Metadata</span>
+          </span>
+          <span className="flex items-center gap-1 text-[10px] font-mono text-slate-400">
+            {!metaOpen && `${metadata.lensMag}× · ${metadata.width}×${metadata.height}`}
+            {metaOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+          </span>
+        </button>
+
+        {metaOpen && (
+          <dl className="mt-1.5 space-y-1 text-[11px] bg-slate-950/50 border border-slate-800 rounded-lg p-2.5">
+            {[
+              ['Title', metadata.title],
+              ['Objective', `${metadata.lensName} (${metadata.lensMag}×)`],
+              ['Captured', metadata.capturedAt],
+              ['Raw Size', `${metadata.width} × ${metadata.height} px`],
+              ['XY Pitch', `${(metadata.xLengthPerPixelPm * 1e-6).toFixed(5)} µm/px`],
+              ['Z Digit', `${(metadata.zLengthPerDigitPm * 1e-3).toFixed(2)} nm/digit`],
+              [
+                'Layers',
+                [
+                  metadata.hasColorPeak ? 'RGB' : null,
+                  metadata.hasLight ? 'Laser' : null,
+                  'Height',
+                ]
+                  .filter(Boolean)
+                  .join(', '),
+              ],
+              ['Calibrated', metadata.calibrated ? 'Yes (native)' : 'Fallback (1 µm/px)'],
+            ].map(([k, v]) => (
+              <div
+                key={k}
+                className="flex items-start justify-between gap-2 py-0.5 border-b border-slate-800/50 last:border-0"
+              >
+                <dt className="text-slate-400 shrink-0">{k}</dt>
+                <dd className="text-slate-200 font-mono text-right break-all">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
+    </div>
+  );
+};
