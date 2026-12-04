@@ -92,11 +92,16 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-start gap-1.5">
                       {isActive && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0 mt-1.5" />
                       )}
-                      <span className="truncate text-xs font-medium">{entry.fileName}</span>
+                      <span
+                        title={entry.fileName}
+                        className="line-clamp-2 [overflow-wrap:anywhere] text-xs font-medium leading-snug flex-1"
+                      >
+                        {entry.fileName}
+                      </span>
                       <span className="px-1 py-0.2 rounded text-[10px] font-mono uppercase bg-slate-800 text-sky-300 border border-slate-700 shrink-0">
                         {metadata.sourceFormat}
                       </span>

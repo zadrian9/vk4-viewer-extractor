@@ -1415,7 +1415,7 @@ export default function App() {
       <div className="flex-1 min-h-0 flex">
         {/* Left Sidebar: Files + Stats/Metadata + Storage Footer */}
         {leftOpen && (
-          <aside className="w-64 shrink-0 flex flex-col border-r border-slate-800 bg-slate-900/60 min-h-0">
+          <aside className="w-72 shrink-0 flex flex-col border-r border-slate-800 bg-slate-900/60 min-h-0">
             <FileSidebar
               files={files}
               activeId={activeId}
@@ -1634,6 +1634,7 @@ export default function App() {
                         images: { ...prev.images, ...expPatch.images },
                       }))
                     }
+                    onPresetApplied={(name) => showToast(`Applied preset "${name}"`)}
                     onStartThreePointPick={() => {
                       setTool2D('three-point');
                       if (viewLayout === '3d') setViewLayout('split');

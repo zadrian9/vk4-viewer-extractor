@@ -33,6 +33,7 @@ interface ProcessingPanelProps {
   onDisplayRangeChange: (next: DisplayRangeConfig) => void;
   onChange: (next: ProcessingSettings) => void;
   onApplyPresetExport?: (expPatch: Partial<ExportOptions>) => void;
+  onPresetApplied?: (presetName: string) => void;
   onStartThreePointPick: () => void;
   canUndo: boolean;
   canRedo: boolean;
@@ -48,6 +49,7 @@ export const ProcessingPanel: React.FC<ProcessingPanelProps> = ({
   onDisplayRangeChange,
   onChange,
   onApplyPresetExport,
+  onPresetApplied,
   onStartThreePointPick,
   canUndo,
   canRedo,
@@ -72,6 +74,7 @@ export const ProcessingPanel: React.FC<ProcessingPanelProps> = ({
     if (found.exportOptions && onApplyPresetExport) {
       onApplyPresetExport(found.exportOptions);
     }
+    onPresetApplied?.(found.name);
   };
 
   const handleSavePreset = () => {

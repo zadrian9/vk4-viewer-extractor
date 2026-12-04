@@ -59,6 +59,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     surfaceMesh: THREE.Object3D | null;
     gridHelper: THREE.GridHelper | null;
     axesHelper: THREE.AxesHelper | null;
+    scanId: string | null;
     extent: { maxSpan: number; zCenter: number; cx: number; cy: number; zBase: number };
   } | null>(null);
 
@@ -131,6 +132,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       surfaceMesh: null,
       gridHelper: null,
       axesHelper: null,
+      scanId: null,
       extent: { maxSpan: 100, zCenter: 0, cx: 50, cy: 50, zBase: 0 },
     };
 
@@ -365,7 +367,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     ctx.surfaceGroup.scale.set(1, 1, zExaggeration);
 
-    const maxSpan = Math.max(totalW, totalH, stats.sz || 1);
+    const prevScanId = ctx.scanId;
+    const prevMaxSpan = ctx.extent.maxSpan;
+    const maxSpan = Math.max(totalW, totalH, stats.sz, 1e-6);
     ctx.extent = {
       maxSpan,
       zCenter: stats.sz * zExaggeration * 0.5,
@@ -409,9 +413,34 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     ctx.scene.add(axes);
     ctx.axesHelper = axes;
 
-    ctx.camera.near = Math.max(0.0001, maxSpan * 0.001);
-    ctx.camera.far = maxSpan * 50;
+    ctx.camera.near = Math.max(1e-6, maxSpan * 0.001);
+    ctx.camera.far = Math.max(1e-3, maxSpan * 50);
     ctx.camera.updateProjectionMatrix();
+
+    if (prevScanId !== scan.id || prevMaxSpan <= 0) {
+      ctx.scanId = scan.id;
+      setCameraPreset('iso');
+    } else {
+      const ratio = maxSpan / Math.max(1e-9, prevMaxSpan);
+      if (ratio > 1.3 || ratio < 0.75) {
+        const prevTarget = ctx.controls.target.clone();
+        const offset = ctx.camera.position.clone().sub(prevTarget).multiplyScalar(ratio);
+        const nextTarget = new THREE.Vector3(
+          prevTarget.x * ratio,
+          prevTarget.y * ratio,
+          ctx.extent.zCenter
+        );
+        const dist = offset.length();
+        const minDist = maxSpan * 0.3;
+        const maxDist = maxSpan * 8;
+        if (dist > 0 && (dist < minDist || dist > maxDist)) {
+          offset.setLength(Math.min(maxDist, Math.max(minDist, dist)));
+        }
+        ctx.controls.target.copy(nextTarget);
+        ctx.camera.position.copy(nextTarget).add(offset);
+        ctx.controls.update();
+      }
+    }
   }, [
     scan.id,
     processed,
@@ -442,11 +471,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     ctx.surfaceGroup.scale.set(1, 1, zExaggeration);
     ctx.extent.zCenter = processed.stats.sz * zExaggeration * 0.5;
   }, [zExaggeration, processed.stats.sz]);
-
-  // Reset camera on new scan
-  useEffect(() => {
-    setCameraPreset('iso');
-  }, [scan.id]);
 
   const setCameraPreset = (preset: 'iso' | 'top' | 'front' | 'side') => {
     const ctx = sceneRef.current;
