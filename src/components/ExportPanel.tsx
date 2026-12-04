@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Download, Archive, Image as ImageIcon, FileCode2 } from 'lucide-react';
 import {
   ColormapName,
+  DisplayRangeConfig,
   ExportFormat,
   ExportOptions,
   LoadedFileEntry,
@@ -21,7 +22,7 @@ import {
   exportMetadataJson,
   exportRgbPng,
 } from '../core/exporters/images';
-import { baseNameWithoutExt, exportBatchZip } from '../core/exporters/batch';
+import { baseNameWithoutExt } from '../core/exporters/batch';
 import { unitLabel } from '../core/processing';
 
 interface ExportPanelProps {
@@ -29,6 +30,7 @@ interface ExportPanelProps {
   processed: ProcessedScan;
   allFiles: LoadedFileEntry[];
   colormap: ColormapName;
+  displayRangeConfig: DisplayRangeConfig;
   options: ExportOptions;
   onChange: (next: ExportOptions) => void;
 }
@@ -55,6 +57,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
   processed,
   allFiles,
   colormap,
+  displayRangeConfig,
   options,
   onChange,
 }) => {
@@ -96,12 +99,14 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
           `Exported ${outWidth}×${outHeight} (${count.toLocaleString()} tris, ${formatSize(blob.size)})`
         );
       } else if (activeTab === 'textured') {
+        const range = options.textured.matchViewportContrast ? displayRangeConfig : null;
         if (options.textured.format === 'glb') {
           const { blob, triangleCount, outWidth, outHeight } = await exportGlb(
             processed,
             options.textured,
             colormap,
-            scan.nativeHeightLut
+            scan.nativeHeightLut,
+            range
           );
           triggerDownload(blob, `${baseName}.glb`);
           setStatusMsg(
@@ -113,7 +118,8 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
             options.textured,
             colormap,
             scan.nativeHeightLut,
-            baseName
+            baseName,
+            range
           );
           triggerDownload(blob, `${baseName}_obj.zip`);
           setStatusMsg(
@@ -143,7 +149,17 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
         triggerDownload(blob, `${baseName}.csv`);
         setStatusMsg(`Exported ${count.toLocaleString()} CSV rows (${formatSize(blob.size)})`);
       } else {
-        const blob = await exportHeightPng(processed, colormap, scan.nativeHeightLut);
+        const scaleBar = options.images.burnScaleBar
+          ? { xStep: processed.xStep, unit: processed.unit }
+          : null;
+        const range = options.images.matchViewportContrast ? displayRangeConfig : null;
+        const blob = await exportHeightPng(
+          processed,
+          colormap,
+          scan.nativeHeightLut,
+          range,
+          scaleBar
+        );
         triggerDownload(blob, `${baseName}_height.png`);
         setStatusMsg(`Exported height PNG (${formatSize(blob.size)})`);
       }
@@ -158,12 +174,13 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
     setBusyMsg(`Batch exporting ${allFiles.length} files...`);
     setStatusMsg(null);
     try {
-      const zipBlob = await exportBatchZip(
+      const zipBlob = await scanWorker.exportBatchZip(
         allFiles,
         activeTab,
         options,
         colormap,
-        (done, total, name) => setBusyMsg(`Batch (${done}/${total}): ${name}`)
+        (done, total, name) => setBusyMsg(`Batch (${done}/${total}): ${name}`),
+        displayRangeConfig
       );
       triggerDownload(zipBlob, `vk4_batch_${activeTab}.zip`);
       setStatusMsg(`Batch ZIP ready (${formatSize(zipBlob.size)})`);
@@ -312,6 +329,24 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
               ))}
             </div>
           </div>
+
+          <label className="flex items-center justify-between pt-0.5 cursor-pointer">
+            <span className="text-slate-300">Match viewport contrast</span>
+            <input
+              type="checkbox"
+              checked={options.textured.matchViewportContrast}
+              onChange={(e) =>
+                onChange({
+                  ...options,
+                  textured: {
+                    ...options.textured,
+                    matchViewportContrast: e.target.checked,
+                  },
+                })
+              }
+              className="accent-sky-400"
+            />
+          </label>
         </div>
       )}
 
@@ -670,41 +705,101 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
       )}
 
       {activeTab === 'images' && (
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            onClick={async () => {
-              const b = await exportHeightPng(processed, colormap, scan.nativeHeightLut);
-              triggerDownload(b, `${baseName}_height.png`);
-            }}
-            className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            Height PNG
-          </button>
-          <button
-            disabled={!processed.rgb}
-            onClick={async () => {
-              if (!processed.rgb) return;
-              const b = await exportRgbPng(processed.rgb, processed.width, processed.height);
-              triggerDownload(b, `${baseName}_optical.png`);
-            }}
-            className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            Optical PNG
-          </button>
-          <button
-            disabled={!processed.light}
-            onClick={async () => {
-              if (!processed.light) return;
-              const b = await exportLaserPng(processed.light, processed.width, processed.height);
-              triggerDownload(b, `${baseName}_laser.png`);
-            }}
-            className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            Laser PNG
-          </button>
+        <div className="space-y-2">
+          <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800 space-y-1.5">
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-slate-300">Match viewport contrast</span>
+              <input
+                type="checkbox"
+                checked={options.images.matchViewportContrast}
+                onChange={(e) =>
+                  onChange({
+                    ...options,
+                    images: { ...options.images, matchViewportContrast: e.target.checked },
+                  })
+                }
+                className="accent-sky-400"
+              />
+            </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-slate-300">Burn physical scale bar (PNG)</span>
+              <input
+                type="checkbox"
+                checked={options.images.burnScaleBar}
+                onChange={(e) =>
+                  onChange({
+                    ...options,
+                    images: { ...options.images, burnScaleBar: e.target.checked },
+                  })
+                }
+                className="accent-sky-400"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              onClick={async () => {
+                const scaleBar = options.images.burnScaleBar
+                  ? { xStep: processed.xStep, unit: processed.unit }
+                  : null;
+                const range = options.images.matchViewportContrast
+                  ? displayRangeConfig
+                  : null;
+                const b = await exportHeightPng(
+                  processed,
+                  colormap,
+                  scan.nativeHeightLut,
+                  range,
+                  scaleBar
+                );
+                triggerDownload(b, `${baseName}_height.png`);
+              }}
+              className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              Height PNG
+            </button>
+            <button
+              disabled={!processed.rgb}
+              onClick={async () => {
+                if (!processed.rgb) return;
+                const scaleBar = options.images.burnScaleBar
+                  ? { xStep: processed.xStep, unit: processed.unit }
+                  : null;
+                const b = await exportRgbPng(
+                  processed.rgb,
+                  processed.width,
+                  processed.height,
+                  scaleBar
+                );
+                triggerDownload(b, `${baseName}_optical.png`);
+              }}
+              className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              Optical PNG
+            </button>
+            <button
+              disabled={!processed.light}
+              onClick={async () => {
+                if (!processed.light) return;
+                const scaleBar = options.images.burnScaleBar
+                  ? { xStep: processed.xStep, unit: processed.unit }
+                  : null;
+                const b = await exportLaserPng(
+                  processed.light,
+                  processed.width,
+                  processed.height,
+                  scaleBar
+                );
+                triggerDownload(b, `${baseName}_laser.png`);
+              }}
+              className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              Laser PNG
+            </button>
           <button
             onClick={() => {
               const b = exportHeightTiff(processed, 16);
@@ -735,6 +830,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
             <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             Metadata JSON
           </button>
+          </div>
         </div>
       )}
 

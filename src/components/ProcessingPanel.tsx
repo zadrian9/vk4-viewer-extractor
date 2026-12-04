@@ -1,7 +1,16 @@
-import React from 'react';
-import { Sliders, RotateCcw, Crosshair } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  BookmarkPlus,
+  Crosshair,
+  Redo2,
+  RotateCcw,
+  Sliders,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
 import {
   DisplayRangeConfig,
+  ExportOptions,
   GaussianFilterMode,
   LevelingMode,
   ProcessingSettings,
@@ -9,6 +18,12 @@ import {
   ZOriginMode,
 } from '../types/vk4';
 import { createDefaultSettings } from '../core/processing';
+import {
+  BUILT_IN_PRESETS,
+  loadCustomPresets,
+  saveCustomPresets,
+  WorkflowPreset,
+} from '../core/presets';
 
 interface ProcessingPanelProps {
   settings: ProcessingSettings;
@@ -17,7 +32,12 @@ interface ProcessingPanelProps {
   displayRangeConfig: DisplayRangeConfig;
   onDisplayRangeChange: (next: DisplayRangeConfig) => void;
   onChange: (next: ProcessingSettings) => void;
+  onApplyPresetExport?: (expPatch: Partial<ExportOptions>) => void;
   onStartThreePointPick: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 export const ProcessingPanel: React.FC<ProcessingPanelProps> = ({
@@ -27,26 +47,174 @@ export const ProcessingPanel: React.FC<ProcessingPanelProps> = ({
   displayRangeConfig,
   onDisplayRangeChange,
   onChange,
+  onApplyPresetExport,
   onStartThreePointPick,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
 }) => {
+  const [customPresets, setCustomPresets] = useState<WorkflowPreset[]>(() =>
+    loadCustomPresets()
+  );
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [presetName, setPresetName] = useState('');
+
   const patch = (partial: Partial<ProcessingSettings>) =>
     onChange({ ...settings, ...partial });
 
+  const allPresets = [...BUILT_IN_PRESETS, ...customPresets];
+
+  const applyPreset = (id: string) => {
+    const found = allPresets.find((p) => p.id === id);
+    if (!found) return;
+    onChange({ ...settings, ...found.settings });
+    if (found.exportOptions && onApplyPresetExport) {
+      onApplyPresetExport(found.exportOptions);
+    }
+  };
+
+  const handleSavePreset = () => {
+    const clean = presetName.trim();
+    if (!clean) return;
+    const nextItem: WorkflowPreset = {
+      id: `custom-${Date.now()}`,
+      name: clean,
+      settings: {
+        unit: settings.unit,
+        zOrigin: settings.zOrigin,
+        zScale: settings.zScale,
+        leveling: settings.leveling,
+        planeAsZero: settings.planeAsZero,
+        maskZeroHeights: settings.maskZeroHeights,
+        spikeFilter: settings.spikeFilter,
+        spikeThresholdSigma: settings.spikeThresholdSigma,
+        holeFill: settings.holeFill,
+        gaussianFilter: settings.gaussianFilter,
+        gaussianSigmaPx: settings.gaussianSigmaPx,
+        stride: settings.stride,
+      },
+    };
+    const nextList = [...customPresets, nextItem];
+    setCustomPresets(nextList);
+    saveCustomPresets(nextList);
+    setPresetName('');
+    setSavingPreset(false);
+  };
+
   return (
-    <div className="p-3 space-y-4 text-xs">
-      <div className="flex items-center justify-between">
+    <div className="p-3 space-y-3.5 text-xs">
+      <div className="flex items-center justify-between gap-1">
         <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-slate-300">
           <Sliders className="w-3.5 h-3.5 text-sky-400" />
-          <span>Calibration & Cleanup</span>
+          <span>Calibrate</span>
         </div>
-        <button
-          onClick={() => onChange(createDefaultSettings())}
-          className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-sky-300 cursor-pointer"
-          title="Reset all preprocessing settings"
-        >
-          <RotateCcw className="w-3 h-3" />
-          Reset
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            disabled={!canUndo}
+            onClick={onUndo}
+            className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-sky-300 disabled:opacity-35 cursor-pointer"
+            title="Undo (Ctrl+Z)"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            disabled={!canRedo}
+            onClick={onRedo}
+            className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-sky-300 disabled:opacity-35 cursor-pointer"
+            title="Redo (Ctrl+Y)"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => onChange(createDefaultSettings())}
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-slate-900 border border-slate-800 text-[11px] text-slate-400 hover:text-sky-300 cursor-pointer"
+            title="Reset all preprocessing settings"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Reset
+          </button>
+        </div>
+      </div>
+
+      {/* Reusable Workflow Presets */}
+      <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800 space-y-1.5">
+        <div className="flex items-center gap-1.5">
+          <select
+            defaultValue=""
+            onChange={(e) => {
+              if (e.target.value) {
+                applyPreset(e.target.value);
+                e.target.value = '';
+              }
+            }}
+            className="flex-1 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-sky-500"
+          >
+            <option value="" disabled>
+              Apply workflow preset…
+            </option>
+            {allPresets.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.builtIn ? `★ ${p.name}` : p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={() => setSavingPreset((s) => !s)}
+            className="p-1.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:text-sky-300 cursor-pointer"
+            title="Save current settings as preset"
+          >
+            <BookmarkPlus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {savingPreset && (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              placeholder="Preset name…"
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleSavePreset()}
+              className="flex-1 bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-[11px] text-slate-100"
+            />
+            <button
+              onClick={handleSavePreset}
+              className="px-2 py-0.5 rounded bg-sky-500 text-slate-950 font-semibold text-[11px] cursor-pointer"
+            >
+              Save
+            </button>
+          </div>
+        )}
+
+        {customPresets.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {customPresets.map((cp) => (
+              <span
+                key={cp.id}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300"
+              >
+                <button
+                  onClick={() => applyPreset(cp.id)}
+                  className="hover:text-sky-300 cursor-pointer"
+                >
+                  {cp.name}
+                </button>
+                <button
+                  onClick={() => {
+                    const next = customPresets.filter((x) => x.id !== cp.id);
+                    setCustomPresets(next);
+                    saveCustomPresets(next);
+                  }}
+                  className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                  title="Delete preset"
+                >
+                  <Trash2 className="w-2.5 h-2.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Units & Origin */}
@@ -287,9 +455,9 @@ export const ProcessingPanel: React.FC<ProcessingPanelProps> = ({
           ))}
         </svg>
 
-        <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
-          <label className="flex items-center gap-1.5 text-slate-400">
-            <span>Min</span>
+        <div className="space-y-1.5 text-[10px] font-mono">
+          <label className="flex items-center gap-2 min-w-0 text-slate-400">
+            <span className="w-6 shrink-0">Min</span>
             <input
               type="range"
               min="0"
@@ -303,14 +471,14 @@ export const ProcessingPanel: React.FC<ProcessingPanelProps> = ({
                   maxPct: Math.max(v + 2, displayRangeConfig.maxPct),
                 });
               }}
-              className="flex-1 accent-sky-400"
+              className="flex-1 min-w-0 accent-sky-400"
             />
-            <span className="text-sky-300 w-7 text-right">
+            <span className="text-sky-300 w-8 shrink-0 text-right tabular-nums">
               {displayRangeConfig.minPct}%
             </span>
           </label>
-          <label className="flex items-center gap-1.5 text-slate-400">
-            <span>Max</span>
+          <label className="flex items-center gap-2 min-w-0 text-slate-400">
+            <span className="w-6 shrink-0">Max</span>
             <input
               type="range"
               min="10"
@@ -324,9 +492,9 @@ export const ProcessingPanel: React.FC<ProcessingPanelProps> = ({
                   maxPct: v,
                 });
               }}
-              className="flex-1 accent-sky-400"
+              className="flex-1 min-w-0 accent-sky-400"
             />
-            <span className="text-sky-300 w-8 text-right">
+            <span className="text-sky-300 w-8 shrink-0 text-right tabular-nums">
               {displayRangeConfig.maxPct}%
             </span>
           </label>

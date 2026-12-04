@@ -70,7 +70,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
           <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5">
             {files.map((entry) => {
               const isActive = entry.id === activeId;
-              const { metadata } = entry.scan;
+              const { metadata } = entry;
               const fovX = (metadata.width * metadata.xLengthPerPixelPm * 1e-6).toFixed(0);
               const fovY = (metadata.height * metadata.yLengthPerPixelPm * 1e-6).toFixed(0);
 
@@ -84,6 +84,13 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                       : 'bg-slate-950/40 border-slate-800/80 text-slate-300 hover:bg-slate-800/60'
                   }`}
                 >
+                  {entry.thumbnailUrl && (
+                    <img
+                      src={entry.thumbnailUrl}
+                      alt=""
+                      className="w-8 h-6 rounded object-cover border border-slate-700/80 shrink-0 mt-0.5"
+                    />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       {isActive && (
@@ -97,11 +104,12 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                     <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-400">
                       {metadata.width}×{metadata.height} · {fovX}×{fovY} µm
                     </div>
-                    {entry.fileSize > 0 && (
-                      <div className="text-[10px] text-slate-400 tabular-nums">
-                        {formatBytes(entry.fileSize)}
-                      </div>
-                    )}
+                    <div className="flex items-center gap-2 text-[10px] text-slate-400 tabular-nums">
+                      {entry.fileSize > 0 && <span>{formatBytes(entry.fileSize)}</span>}
+                      {!entry.hydrated && (
+                        <span className="text-slate-500 font-mono">cached</span>
+                      )}
+                    </div>
                   </div>
                   <button
                     onClick={(e) => {

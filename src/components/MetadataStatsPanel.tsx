@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
-import { BarChart3, ChevronDown, ChevronRight, Info } from 'lucide-react';
+import { Activity, BarChart3, ChevronDown, ChevronRight, Info } from 'lucide-react';
 import { ProcessedScan, Vk4Metadata } from '../types/vk4';
 import { unitLabel } from '../core/processing';
 
 interface MetadataStatsPanelProps {
   metadata: Vk4Metadata;
   processed: ProcessedScan;
+  onOpenBearingCurve: () => void;
 }
 
 export const MetadataStatsPanel: React.FC<MetadataStatsPanelProps> = ({
   metadata,
   processed,
+  onOpenBearingCurve,
 }) => {
   const [metaOpen, setMetaOpen] = useState(false);
   const { stats, unit, width, height, xStep, yStep } = processed;
@@ -27,11 +29,21 @@ export const MetadataStatsPanel: React.FC<MetadataStatsPanelProps> = ({
     <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
       {/* Surface Metrology Stats */}
       <div>
-        <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-slate-300 mb-2">
-          <BarChart3 className="w-3.5 h-3.5 text-sky-400" />
-          <span>
-            Surface Stats (<span className="normal-case">{uLabel}</span>)
-          </span>
+        <div className="flex items-center justify-between gap-1.5 mb-2">
+          <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-slate-300">
+            <BarChart3 className="w-3.5 h-3.5 text-sky-400" />
+            <span>
+              Surface Stats (<span className="normal-case">{uLabel}</span>)
+            </span>
+          </div>
+          <button
+            onClick={onOpenBearingCurve}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-sky-300 cursor-pointer"
+            title="Open ISO 25178 Bearing Area Curve"
+          >
+            <Activity className="w-3 h-3" />
+            ISO Curve
+          </button>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums">
@@ -39,18 +51,20 @@ export const MetadataStatsPanel: React.FC<MetadataStatsPanelProps> = ({
             { label: 'Sz (Peak-Valley)', val: fmt(stats.sz) },
             { label: 'Sa (Roughness)', val: fmt(stats.sa) },
             { label: 'Sq (RMS)', val: fmt(stats.sq) },
-            { label: 'Mean Z', val: fmt(stats.mean) },
-            { label: 'Min Z', val: fmt(stats.min) },
-            { label: 'Max Z', val: fmt(stats.max) },
-            { label: 'Valid Pixels', val: `${validPct}%` },
-            { label: 'Output Grid', val: `${width}×${height}` },
+            { label: 'Sdr (Area Ratio)', val: `${stats.sdr.toFixed(2)}%` },
+            { label: 'Sp (Max Peak)', val: fmt(stats.sp) },
+            { label: 'Sv (Max Pit)', val: fmt(stats.sv) },
+            { label: 'Ssk (Skewness)', val: stats.ssk.toFixed(3) },
+            { label: 'Sku (Kurtosis)', val: stats.sku.toFixed(3) },
+            { label: 'Min / Max Z', val: `${fmt(stats.min)} / ${fmt(stats.max)}` },
+            { label: 'Valid · Grid', val: `${validPct}% · ${width}×${height}` },
           ].map((item) => (
             <div
               key={item.label}
-              className="p-2 rounded bg-slate-950/60 border border-slate-800/80"
+              className="p-1.5 rounded bg-slate-950/60 border border-slate-800/80"
             >
               <div className="text-[10px] font-sans text-slate-400 truncate">{item.label}</div>
-              <div className="text-slate-100 font-semibold mt-0.5">{item.val}</div>
+              <div className="text-slate-100 font-semibold mt-0.5 truncate">{item.val}</div>
             </div>
           ))}
         </div>
@@ -100,6 +114,20 @@ export const MetadataStatsPanel: React.FC<MetadataStatsPanelProps> = ({
                 ]
                   .filter(Boolean)
                   .join(', '),
+              ],
+              [
+                'Assembly',
+                metadata.assemblyInfo
+                  ? `${metadata.assemblyInfo.isStitched ? 'Stitched' : 'Single'} (${metadata.assemblyInfo.stageX}, ${metadata.assemblyInfo.stageY})`
+                  : 'Single tile',
+              ],
+              [
+                'Embedded Lines',
+                metadata.embeddedLines && metadata.embeddedLines.length > 0
+                  ? `${metadata.embeddedLines.length} line(s)`
+                  : metadata.hasLineMeasure
+                    ? 'Present'
+                    : 'None',
               ],
               ['Calibrated', metadata.calibrated ? 'Yes (native)' : 'Fallback (1 µm/px)'],
             ].map(([k, v]) => (

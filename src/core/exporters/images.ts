@@ -1,10 +1,69 @@
-import { ColormapName, ProcessedScan, Vk4Scan } from '../../types/vk4';
+import {
+  ColormapName,
+  DisplayRangeConfig,
+  ProcessedScan,
+  UnitType,
+  Vk4Scan,
+} from '../../types/vk4';
 import { getColormapLut, sampleColormap } from '../colormaps';
+import { computeDisplayRange, unitLabel } from '../processing';
+
+export interface ScaleBarOverlayOptions {
+  xStep: number;
+  unit: UnitType;
+}
+
+function pickNiceScaleBarLength(totalWidthPhys: number): number {
+  const target = totalWidthPhys * 0.18;
+  if (!Number.isFinite(target) || target <= 0) return 10;
+  const exp = Math.floor(Math.log10(target));
+  const base = Math.pow(10, exp);
+  const norm = target / base;
+  const nice = norm >= 5 ? 5 : norm >= 2 ? 2 : 1;
+  return nice * base;
+}
+
+function drawScaleBarOnContext(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scaleBar: ScaleBarOverlayOptions
+) {
+  const totalPhys = width * scaleBar.xStep;
+  const barLenPhys = pickNiceScaleBarLength(totalPhys);
+  const barPx = Math.max(24, Math.round(barLenPhys / scaleBar.xStep));
+  const pad = Math.max(14, Math.round(width * 0.025));
+  const boxW = Math.max(barPx + 24, 96);
+  const boxH = 34;
+  const bx = width - boxW - pad;
+  const by = height - boxH - pad;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(11, 15, 23, 0.82)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.fillRect(bx, by, boxW, boxH);
+  ctx.strokeRect(bx, by, boxW, boxH);
+
+  const label = `${barLenPhys >= 1 ? Number(barLenPhys.toPrecision(3)) : barLenPhys.toFixed(3)} ${unitLabel(scaleBar.unit)}`;
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 12px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, bx + boxW / 2, by + 15);
+
+  const lineX = bx + (boxW - barPx) / 2;
+  const lineY = by + 24;
+  ctx.fillRect(lineX, lineY, barPx, 3);
+  ctx.fillRect(lineX, lineY - 2, 2, 7);
+  ctx.fillRect(lineX + barPx - 2, lineY - 2, 2, 7);
+  ctx.restore();
+}
 
 function rgbaBufferToPngBlob(
   rgba: Uint8ClampedArray,
   width: number,
-  height: number
+  height: number,
+  scaleBar?: ScaleBarOverlayOptions | null
 ): Promise<Blob> {
   if (typeof OffscreenCanvas !== 'undefined') {
     const canvas = new OffscreenCanvas(width, height);
@@ -12,6 +71,7 @@ function rgbaBufferToPngBlob(
     if (!ctx) throw new Error('Unable to acquire 2D canvas context');
     const img = new ImageData(new Uint8ClampedArray(rgba), width, height);
     ctx.putImageData(img, 0, 0);
+    if (scaleBar) drawScaleBarOnContext(ctx, width, height, scaleBar);
     return canvas.convertToBlob({ type: 'image/png' });
   }
 
@@ -26,6 +86,7 @@ function rgbaBufferToPngBlob(
     }
     const img = new ImageData(new Uint8ClampedArray(rgba), width, height);
     ctx.putImageData(img, 0, 0);
+    if (scaleBar) drawScaleBarOnContext(ctx, width, height, scaleBar);
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
       else reject(new Error('Canvas toBlob failed'));
@@ -36,7 +97,8 @@ function rgbaBufferToPngBlob(
 export function exportRgbPng(
   rgb: Uint8Array,
   width: number,
-  height: number
+  height: number,
+  scaleBar?: ScaleBarOverlayOptions | null
 ): Promise<Blob> {
   const rgba = new Uint8ClampedArray(width * height * 4);
   for (let i = 0; i < width * height; i++) {
@@ -47,13 +109,14 @@ export function exportRgbPng(
     rgba[i4 + 2] = rgb[i3 + 2];
     rgba[i4 + 3] = 255;
   }
-  return rgbaBufferToPngBlob(rgba, width, height);
+  return rgbaBufferToPngBlob(rgba, width, height, scaleBar);
 }
 
 export function exportLaserPng(
   light: Uint16Array,
   width: number,
-  height: number
+  height: number,
+  scaleBar?: ScaleBarOverlayOptions | null
 ): Promise<Blob> {
   let min = 65535;
   let max = 0;
@@ -71,17 +134,22 @@ export function exportLaserPng(
     rgba[i4 + 2] = g;
     rgba[i4 + 3] = 255;
   }
-  return rgbaBufferToPngBlob(rgba, width, height);
+  return rgbaBufferToPngBlob(rgba, width, height, scaleBar);
 }
 
 export function exportHeightPng(
   processed: ProcessedScan,
   colormap: ColormapName,
-  nativeLut?: Uint8Array | null
+  nativeLut?: Uint8Array | null,
+  displayRangeConfig?: DisplayRangeConfig | null,
+  scaleBar?: ScaleBarOverlayOptions | null
 ): Promise<Blob> {
   const { width, height, z, stats } = processed;
   const lut = getColormapLut(colormap, nativeLut);
-  const span = stats.sz > 1e-12 ? stats.sz : 1;
+  const range = displayRangeConfig
+    ? computeDisplayRange(z, stats, displayRangeConfig)
+    : { min: stats.min, max: stats.max };
+  const span = range.max - range.min > 1e-12 ? range.max - range.min : 1;
   const rgba = new Uint8ClampedArray(width * height * 4);
   const c: [number, number, number] = [0, 0, 0];
 
@@ -95,13 +163,13 @@ export function exportHeightPng(
       rgba[i4 + 3] = 255;
       continue;
     }
-    sampleColormap(lut, (zv - stats.min) / span, c);
+    sampleColormap(lut, (zv - range.min) / span, c);
     rgba[i4] = c[0];
     rgba[i4 + 1] = c[1];
     rgba[i4 + 2] = c[2];
     rgba[i4 + 3] = 255;
   }
-  return rgbaBufferToPngBlob(rgba, width, height);
+  return rgbaBufferToPngBlob(rgba, width, height, scaleBar);
 }
 
 /**
@@ -118,7 +186,6 @@ export function exportHeightTiff(
   const bytesPerSample = bitDepth === 16 ? 2 : 4;
   const imageByteLength = pixelCount * bytesPerSample;
 
-  // Layout: 8-byte header | pixel data | IFD (10 entries * 12 + 2 + 4 = 126 bytes)
   const numTags = 10;
   const pixelOffset = 8;
   const ifdOffset = pixelOffset + imageByteLength;
@@ -127,13 +194,11 @@ export function exportHeightTiff(
   const buf = new ArrayBuffer(totalBytes);
   const view = new DataView(buf);
 
-  // TIFF Header: Little Endian ("II"), Magic 42, First IFD offset
   view.setUint8(0, 0x49);
   view.setUint8(1, 0x49);
   view.setUint16(2, 42, true);
   view.setUint32(4, ifdOffset, true);
 
-  // Write pixel payload
   if (bitDepth === 16) {
     const span = stats.sz > 1e-12 ? stats.sz : 1;
     for (let i = 0; i < pixelCount; i++) {
@@ -149,7 +214,6 @@ export function exportHeightTiff(
     }
   }
 
-  // Write IFD
   view.setUint16(ifdOffset, numTags, true);
   let tagPos = ifdOffset + 2;
   const writeTag = (tag: number, type: number, count: number, value: number) => {
@@ -160,21 +224,18 @@ export function exportHeightTiff(
     tagPos += 12;
   };
 
-  // Tags MUST be sorted ascending by tag ID per TIFF 6.0 spec
-  writeTag(256, 4, 1, width); // ImageWidth (LONG)
-  writeTag(257, 4, 1, height); // ImageLength (LONG)
-  writeTag(258, 3, 1, bitDepth); // BitsPerSample (SHORT)
-  writeTag(259, 3, 1, 1); // Compression = 1 (None)
-  writeTag(262, 3, 1, 1); // PhotometricInterpretation = 1 (BlackIsZero)
-  writeTag(273, 4, 1, pixelOffset); // StripOffsets (LONG)
-  writeTag(277, 3, 1, 1); // SamplesPerPixel (SHORT)
-  writeTag(278, 4, 1, height); // RowsPerStrip (LONG)
-  writeTag(279, 4, 1, imageByteLength); // StripByteCounts (LONG)
-  writeTag(339, 3, 1, bitDepth === 32 ? 3 : 1); // SampleFormat: 3=IEEEFloat, 1=UInt
+  writeTag(256, 4, 1, width);
+  writeTag(257, 4, 1, height);
+  writeTag(258, 3, 1, bitDepth);
+  writeTag(259, 3, 1, 1);
+  writeTag(262, 3, 1, 1);
+  writeTag(273, 4, 1, pixelOffset);
+  writeTag(277, 3, 1, 1);
+  writeTag(278, 4, 1, height);
+  writeTag(279, 4, 1, imageByteLength);
+  writeTag(339, 3, 1, bitDepth === 32 ? 3 : 1);
 
-  // Next IFD offset = 0
   view.setUint32(tagPos, 0, true);
-
   return new Blob([buf], { type: 'image/tiff' });
 }
 
@@ -192,6 +253,7 @@ export function exportMetadataJson(
       unit: processed.unit,
       stride: processed.stride,
       sourceRoi: processed.sourceRoi,
+      appliedTilt: processed.appliedTilt,
       stats: processed.stats,
     },
   };

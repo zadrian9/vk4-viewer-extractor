@@ -36,3 +36,93 @@
 [hidden] {
   display: none !important;
 }
+
+/* Crisp Scientific Light Mode Overrides */
+html.theme-light,
+html.theme-light body,
+html.theme-light #root {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+html.theme-light ::-webkit-scrollbar-track {
+  background: #e2e8f0;
+}
+html.theme-light ::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+}
+html.theme-light ::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+html.theme-light [class*="bg-[#0b0f17]"] {
+  background-color: #f1f5f9 !important;
+}
+html.theme-light [class*="bg-[#090d14]"] {
+  background-color: #e2e8f0 !important;
+}
+html.theme-light [class*="bg-slate-950"] {
+  background-color: #f8fafc !important;
+}
+html.theme-light [class*="bg-slate-900"] {
+  background-color: #ffffff !important;
+}
+html.theme-light [class*="bg-slate-800"] {
+  background-color: #e2e8f0 !important;
+}
+html.theme-light [class*="bg-slate-700"] {
+  background-color: #cbd5e1 !important;
+}
+
+html.theme-light [class*="border-slate-800"],
+html.theme-light [class*="border-slate-700"] {
+  border-color: #cbd5e1 !important;
+}
+html.theme-light [class*="divide-slate-800"] > :not(:last-child) {
+  border-color: #cbd5e1 !important;
+}
+
+html.theme-light .text-slate-100,
+html.theme-light .text-slate-200 {
+  color: #0f172a !important;
+}
+html.theme-light .text-slate-300 {
+  color: #1e293b !important;
+}
+html.theme-light .text-slate-400,
+html.theme-light .text-slate-500 {
+  color: #475569 !important;
+}
+
+html.theme-light .text-sky-300,
+html.theme-light .text-sky-400 {
+  color: #0369a1 !important;
+}
+html.theme-light .text-emerald-300,
+html.theme-light .text-emerald-400 {
+  color: #047857 !important;
+}
+html.theme-light .text-rose-300,
+html.theme-light .text-rose-400 {
+  color: #be123c !important;
+}
+html.theme-light .text-amber-300,
+html.theme-light .text-amber-400 {
+  color: #b45309 !important;
+}
+html.theme-light .bg-sky-500\/20,
+html.theme-light .bg-sky-500\/15 {
+  background-color: rgba(2, 132, 199, 0.14) !important;
+}
+html.theme-light .border-sky-500\/50,
+html.theme-light .border-sky-500\/40,
+html.theme-light .border-sky-500\/60 {
+  border-color: rgba(2, 132, 199, 0.55) !important;
+}
+
+html.theme-light select,
+html.theme-light input[type="number"],
+html.theme-light input[type="text"] {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}

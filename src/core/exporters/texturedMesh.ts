@@ -1,10 +1,12 @@
 import { strToU8, zipSync, zlibSync } from 'fflate';
 import {
   ColormapName,
+  DisplayRangeConfig,
   ProcessedScan,
   TexturedMeshExportOptions,
 } from '../../types/vk4';
 import { getColormapLut, sampleColormap } from '../colormaps';
+import { computeDisplayRange } from '../processing';
 import { downsampleProcessedForStl } from './stl';
 
 // Minimal pure-TS PNG encoder fallback (used when Canvas is unavailable, e.g. Node/Worker tests)
@@ -65,13 +67,17 @@ async function encodeTexturePng(
   processed: ProcessedScan,
   textureSource: 'rgb' | 'height',
   colormap: ColormapName,
-  nativeLut?: Uint8Array | null
+  nativeLut?: Uint8Array | null,
+  displayRangeConfig?: DisplayRangeConfig | null
 ): Promise<Uint8Array> {
   const { width, height, z, rgb, stats } = processed;
   const rgba = new Uint8ClampedArray(width * height * 4);
   const useRgb = textureSource === 'rgb' && rgb !== null;
   const lut = getColormapLut(colormap, nativeLut);
-  const span = stats.sz > 1e-12 ? stats.sz : 1;
+  const range = displayRangeConfig
+    ? computeDisplayRange(z, stats, displayRangeConfig)
+    : { min: stats.min, max: stats.max };
+  const span = range.max - range.min > 1e-12 ? range.max - range.min : 1;
   const tmp: [number, number, number] = [0, 0, 0];
 
   for (let i = 0; i < width * height; i++) {
@@ -90,7 +96,7 @@ async function encodeTexturePng(
         rgba[i4 + 2] = 42;
         rgba[i4 + 3] = 255;
       } else {
-        sampleColormap(lut, (zv - stats.min) / span, tmp);
+        sampleColormap(lut, (zv - range.min) / span, tmp);
         rgba[i4] = tmp[0];
         rgba[i4 + 1] = tmp[1];
         rgba[i4 + 2] = tmp[2];
@@ -222,7 +228,8 @@ export async function exportGlb(
   processed: ProcessedScan,
   options: TexturedMeshExportOptions,
   colormap: ColormapName,
-  nativeLut?: Uint8Array | null
+  nativeLut?: Uint8Array | null,
+  displayRangeConfig?: DisplayRangeConfig | null
 ): Promise<{ blob: Blob; triangleCount: number; outWidth: number; outHeight: number }> {
   const target = downsampleProcessedForStl(
     processed,
@@ -238,7 +245,8 @@ export async function exportGlb(
     target,
     options.textureSource,
     colormap,
-    nativeLut
+    nativeLut,
+    options.matchViewportContrast ? displayRangeConfig : null
   );
 
   const useU32 = mesh.vertCount > 65535;
@@ -360,7 +368,8 @@ export async function exportObjZip(
   options: TexturedMeshExportOptions,
   colormap: ColormapName,
   nativeLut?: Uint8Array | null,
-  baseName = 'vk4_surface'
+  baseName = 'vk4_surface',
+  displayRangeConfig?: DisplayRangeConfig | null
 ): Promise<{ blob: Blob; triangleCount: number; outWidth: number; outHeight: number }> {
   const target = downsampleProcessedForStl(
     processed,
@@ -376,7 +385,8 @@ export async function exportObjZip(
     target,
     options.textureSource,
     colormap,
-    nativeLut
+    nativeLut,
+    options.matchViewportContrast ? displayRangeConfig : null
   );
 
   const safeBase = baseName.replace(/[^a-zA-Z0-9._-]/g, '_');

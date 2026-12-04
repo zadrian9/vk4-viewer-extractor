@@ -3,7 +3,13 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { zipSync, unzipSync } from 'fflate';
 import { parseVkFile, createDemoVk4Scan } from '../src/core/vk4Parser';
-import { createDefaultSettings, processScan } from '../src/core/processing';
+import {
+  computeBearingCurve,
+  computeEnclosedVolume,
+  createDefaultSettings,
+  processScan,
+} from '../src/core/processing';
+import { createDefaultQcRules, evaluateQc } from '../src/core/qc';
 import { exportPly, exportXyz } from '../src/core/exporters/pointCloud';
 import { exportCsv } from '../src/core/exporters/csv';
 import { exportStl } from '../src/core/exporters/stl';
@@ -273,7 +279,13 @@ async function main() {
 
   const glbRes = await exportGlb(
     procExp,
-    { format: 'glb', downsample: 1, downsampleMethod: 'average', textureSource: 'rgb' },
+    {
+      format: 'glb',
+      downsample: 1,
+      downsampleMethod: 'average',
+      textureSource: 'rgb',
+      matchViewportContrast: true,
+    },
     'turbo',
     scan.nativeHeightLut
   );
@@ -286,13 +298,66 @@ async function main() {
 
   const objZipRes = await exportObjZip(
     procExp,
-    { format: 'obj-zip', downsample: 1, downsampleMethod: 'average', textureSource: 'height' },
+    {
+      format: 'obj-zip',
+      downsample: 1,
+      downsampleMethod: 'average',
+      textureSource: 'height',
+      matchViewportContrast: true,
+    },
     'turbo',
     scan.nativeHeightLut,
     'sample'
   );
   const objZipFiles = unzipSync(new Uint8Array(await objZipRes.blob.arrayBuffer()));
   assert.ok('sample.obj' in objZipFiles && 'sample.mtl' in objZipFiles && 'sample_tex.png' in objZipFiles);
+
+  // Verify ISO 25178 parameters, Bearing Curve, Enclosed Volume & QC evaluation
+  console.log('6. Verifying ISO 25178 (Sp/Sv/Ssk/Sku/Sdr), Bearing Curve, Volume & QC...');
+  assert.ok(procRaw.stats.sp > 0 && procRaw.stats.sv > 0);
+  assert.ok(Number.isFinite(procRaw.stats.ssk) && procRaw.stats.sku > 0);
+  assert.ok(procRaw.stats.sdr >= 0);
+
+  const bc = computeBearingCurve(procRaw.z, procRaw.stats);
+  assert.equal(bc.points.length, 51);
+  for (let i = 1; i < bc.points.length; i++) {
+    assert.ok(
+      bc.points[i].height <= bc.points[i - 1].height + 1e-6,
+      'Bearing curve must be monotonically non-increasing'
+    );
+  }
+
+  // Analytical box volume test: 10x10 region with height = 5 -> Volume = 10*10*5 = 500
+  const syntheticBox = {
+    ...procExp,
+    width: 20,
+    height: 20,
+    xStep: 1,
+    yStep: 1,
+    z: new Float32Array(400).fill(5),
+  };
+  const vol = computeEnclosedVolume(
+    syntheticBox,
+    [
+      { col: 2, row: 2 },
+      { col: 12, row: 2 },
+      { col: 12, row: 12 },
+      { col: 2, row: 12 },
+    ],
+    'zero'
+  );
+  assert.equal(vol.pixelCount, 100);
+  assert.ok(Math.abs(vol.projectedArea - 100) < 1e-6);
+  assert.ok(Math.abs(vol.positiveVol - 500) < 1e-4);
+
+  const rules = createDefaultQcRules().map((r) =>
+    r.metric === 'sz' ? { ...r, enabled: true, min: 10, max: 1000 } : r
+  );
+  assert.equal(evaluateQc(procRaw.stats, rules).overall, 'pass');
+  const failRules = createDefaultQcRules().map((r) =>
+    r.metric === 'sz' ? { ...r, enabled: true, min: 0, max: 1 } : r
+  );
+  assert.equal(evaluateQc(procRaw.stats, failRules).overall, 'fail');
 
   console.log('ALL VERIFICATION CHECKS PASSED!');
 }

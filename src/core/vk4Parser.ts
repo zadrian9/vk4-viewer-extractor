@@ -1,5 +1,10 @@
 import { unzipSync } from 'fflate';
-import { Vk4Metadata, Vk4Scan } from '../types/vk4';
+import {
+  Vk4AssemblyInfo,
+  Vk4EmbeddedLine,
+  Vk4Metadata,
+  Vk4Scan,
+} from '../types/vk4';
 
 const VK4_MAGIC = [0x56, 0x4b, 0x34, 0x5f]; // "VK4_"
 const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04]; // "PK\x03\x04"
@@ -14,6 +19,9 @@ interface Vk4Offsets {
   height0: number;
   height1: number;
   height2: number;
+  assemblyInfo: number;
+  lineMeasure: number;
+  lineThickness: number;
   stringData: number;
 }
 
@@ -62,8 +70,66 @@ function readOffsets(view: DataView): Vk4Offsets {
     height0: u32(6),
     height1: u32(7),
     height2: u32(8),
+    assemblyInfo: u32(13),
+    lineMeasure: u32(14),
+    lineThickness: u32(15),
     stringData: u32(16),
   };
+}
+
+function parseAssemblyInfo(
+  view: DataView,
+  offset: number
+): Vk4AssemblyInfo | null {
+  if (offset <= 0 || offset + 16 > view.byteLength) return null;
+  const size = view.getUint32(offset, true);
+  if (size < 16 || offset + size > view.byteLength) return null;
+  return {
+    size,
+    isStitched: size > 16,
+    stageX: view.getInt32(offset + 8, true),
+    stageY: view.getInt32(offset + 12, true),
+  };
+}
+
+function parseLineMeasure(
+  view: DataView,
+  offset: number,
+  width: number,
+  height: number
+): Vk4EmbeddedLine[] {
+  if (offset <= 0 || offset + 8 > view.byteLength) return [];
+  try {
+    const count = view.getUint32(offset, true);
+    if (count === 0 || count > 64) return [];
+    const lines: Vk4EmbeddedLine[] = [];
+    // Keyence line measure records typically store 16+ bytes with (x0,y0,x1,y1) int32 pairs
+    const stride = 20;
+    for (let i = 0; i < count; i++) {
+      const base = offset + 4 + i * stride;
+      if (base + 16 > view.byteLength) break;
+      const x0 = view.getInt32(base, true);
+      const y0 = view.getInt32(base + 4, true);
+      const x1 = view.getInt32(base + 8, true);
+      const y1 = view.getInt32(base + 12, true);
+      if (
+        x0 >= 0 &&
+        x0 < width &&
+        x1 >= 0 &&
+        x1 < width &&
+        y0 >= 0 &&
+        y0 < height &&
+        y1 >= 0 &&
+        y1 < height &&
+        (x0 !== x1 || y0 !== y1)
+      ) {
+        lines.push({ x0, y0, x1, y1, label: `L${i + 1}` });
+      }
+    }
+    return lines;
+  } catch {
+    return [];
+  }
 }
 
 function pad2(n: number): string {
@@ -374,6 +440,13 @@ export function parseVkFile(
   // Color layers
   const colorPeak = parseColorBlock(bytes, view, offsets.colorPeak);
   const colorLight = parseColorBlock(bytes, view, offsets.colorLight);
+  const assemblyInfo = parseAssemblyInfo(view, offsets.assemblyInfo);
+  const embeddedLines = parseLineMeasure(
+    view,
+    offsets.lineMeasure,
+    heightLayer.width,
+    heightLayer.height
+  );
 
   const metadata: Vk4Metadata = {
     fileName,
@@ -398,6 +471,9 @@ export function parseVkFile(
     lightBpp: lightLayer ? lightLayer.bpp : 0,
     paletteMinRaw: heightLayer.paletteMin,
     paletteMaxRaw: heightLayer.paletteMax,
+    assemblyInfo,
+    hasLineMeasure: offsets.lineMeasure > 0 || offsets.lineThickness > 0,
+    embeddedLines,
   };
 
   return {
@@ -494,6 +570,62 @@ export function createDemoVk4Scan(): Vk4Scan {
       lightBpp: 16,
       paletteMinRaw: baseDigit - 400_000,
       paletteMaxRaw: baseDigit + 900_000,
+      assemblyInfo: null,
+      hasLineMeasure: false,
+      embeddedLines: [],
     },
   };
+}
+
+export function createScanThumbnailUrl(scan: Vk4Scan): string | null {
+  if (typeof document === 'undefined') return null;
+  try {
+    const tw = 64;
+    const th = 48;
+    const canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const img = ctx.createImageData(tw, th);
+    const { width, height, heightRaw, colorPeakRgb } = scan;
+
+    let minH = Infinity;
+    let maxH = -Infinity;
+    if (!colorPeakRgb) {
+      for (let i = 0; i < heightRaw.length; i += 16) {
+        const v = heightRaw[i];
+        if (v > 0) {
+          if (v < minH) minH = v;
+          if (v > maxH) maxH = v;
+        }
+      }
+    }
+    const span = Math.max(1, maxH - minH);
+
+    for (let r = 0; r < th; r++) {
+      const sr = Math.min(height - 1, Math.floor((r / th) * height));
+      for (let c = 0; c < tw; c++) {
+        const sc = Math.min(width - 1, Math.floor((c / tw) * width));
+        const sIdx = sr * width + sc;
+        const d4 = (r * tw + c) * 4;
+        if (colorPeakRgb) {
+          img.data[d4] = colorPeakRgb[sIdx * 3];
+          img.data[d4 + 1] = colorPeakRgb[sIdx * 3 + 1];
+          img.data[d4 + 2] = colorPeakRgb[sIdx * 3 + 2];
+        } else {
+          const t = Math.min(1, Math.max(0, (heightRaw[sIdx] - minH) / span));
+          const g = Math.round(t * 255);
+          img.data[d4] = g;
+          img.data[d4 + 1] = Math.round(g * 0.8);
+          img.data[d4 + 2] = Math.round(255 - g * 0.5);
+        }
+        img.data[d4 + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  }
 }

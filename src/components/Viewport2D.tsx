@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Box,
   Crop,
   Crosshair,
   Maximize2,
@@ -16,19 +17,25 @@ import {
   ProfileLine,
   RoiRect,
   RulerPoints,
+  ThemeMode,
   Viewport2DLayer,
   Vk4Scan,
 } from '../types/vk4';
 import { getColormapLut, sampleColormap } from '../core/colormaps';
-import { computeDisplayRange, unitLabel } from '../core/processing';
+import {
+  computeDisplayRange,
+  computeEnclosedVolume,
+  unitLabel,
+} from '../core/processing';
 
-export type Tool2D = 'pan' | 'roi' | 'profile' | 'ruler' | 'three-point';
+export type Tool2D = 'pan' | 'roi' | 'profile' | 'ruler' | 'three-point' | 'volume';
 
 interface Viewport2DProps {
   scan: Vk4Scan;
   processed: ProcessedScan;
   colormap: ColormapName;
   displayRangeConfig: DisplayRangeConfig;
+  theme?: ThemeMode;
   fitTrigger?: number;
   layer: Viewport2DLayer;
   onLayerChange: (layer: Viewport2DLayer) => void;
@@ -50,6 +57,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   processed,
   colormap,
   displayRangeConfig,
+  theme = 'dark',
   fitTrigger = 0,
   layer,
   onLayerChange,
@@ -71,6 +79,10 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [volumePoly, setVolumePoly] = useState<PixelPoint[]>([]);
+  const [volumeClosed, setVolumeClosed] = useState(false);
+  const [volumeDatum, setVolumeDatum] = useState<'zero' | 'mean'>('zero');
+  const [showEmbeddedLines, setShowEmbeddedLines] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<{
     col: number;
     row: number;
@@ -280,7 +292,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     if (!ctx) return;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#090d14';
+    ctx.fillStyle = theme === 'light' ? '#e2e8f0' : '#090d14';
     ctx.fillRect(0, 0, w, h);
 
     ctx.imageSmoothingEnabled = zoom < 2;
@@ -390,12 +402,78 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         ctx.fillText(`P${idx + 1}`, sx + 7, sy - 6);
       });
     }
+
+    // Draw Volume Polygon
+    if (volumePoly.length > 0) {
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(toScreenX(volumePoly[0].col), toScreenY(volumePoly[0].row));
+      for (let i = 1; i < volumePoly.length; i++) {
+        ctx.lineTo(toScreenX(volumePoly[i].col), toScreenY(volumePoly[i].row));
+      }
+      if (volumeClosed && volumePoly.length >= 3) {
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+        ctx.fill();
+      }
+      ctx.stroke();
+      for (const vp of volumePoly) {
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath();
+        ctx.arc(toScreenX(vp.col), toScreenY(vp.row), 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Draw Embedded Keyence VK4 measurement lines if toggled
+    if (showEmbeddedLines && scan.metadata.embeddedLines && scan.metadata.embeddedLines.length > 0) {
+      for (const el of scan.metadata.embeddedLines) {
+        const c0 = (el.x0 - processed.sourceRoi.x0) / processed.stride;
+        const r0 = (el.y0 - processed.sourceRoi.y0) / processed.stride;
+        const c1 = (el.x1 - processed.sourceRoi.x0) / processed.stride;
+        const r1 = (el.y1 - processed.sourceRoi.y0) / processed.stride;
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(toScreenX(c0), toScreenY(r0));
+        ctx.lineTo(toScreenX(c1), toScreenY(r1));
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
   };
+
+  useEffect(() => {
+    setVolumePoly([]);
+    setVolumeClosed(false);
+  }, [scan.id, processed.width, processed.height]);
 
   useEffect(() => {
     drawOverlayRef.current = drawOverlay;
     drawOverlay();
-  }, [zoom, pan, draftRoi, roi, draftProfile, profileLine, profileHoverPoint, ruler, rulerStart, threePoints]);
+  }, [
+    zoom,
+    pan,
+    theme,
+    draftRoi,
+    roi,
+    draftProfile,
+    profileLine,
+    profileHoverPoint,
+    ruler,
+    rulerStart,
+    threePoints,
+    volumePoly,
+    volumeClosed,
+    showEmbeddedLines,
+  ]);
+
+  const volumeResult = useMemo(() => {
+    if (!volumeClosed || volumePoly.length < 3) return null;
+    return computeEnclosedVolume(processed, volumePoly, volumeDatum);
+  }, [processed, volumePoly, volumeClosed, volumeDatum]);
 
   const rulerMetrics = useMemo(() => {
     if (!ruler) return null;
@@ -413,15 +491,16 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
 
   return (
     <div className="flex flex-col h-full bg-[#090d14] select-none">
-      {/* 2D Toolbar (single-row 36px aligned with 3D) */}
-      <div className="h-9 shrink-0 flex items-center justify-between gap-2 px-2.5 bg-slate-900/90 border-b border-slate-800 text-xs overflow-x-auto whitespace-nowrap">
-        <div className="flex items-center gap-1">
+      {/* 2D Toolbar (wraps cleanly in narrow split panes) */}
+      <div className="min-h-9 py-1 shrink-0 flex flex-wrap items-center justify-between gap-1.5 px-2 bg-slate-900/90 border-b border-slate-800 text-xs">
+        <div className="flex flex-wrap items-center gap-1">
           {[
             { id: 'pan' as Tool2D, icon: MousePointer, label: 'Inspect' },
             { id: 'roi' as Tool2D, icon: Crop, label: 'ROI' },
             { id: 'profile' as Tool2D, icon: TrendingUp, label: 'Profile' },
             { id: 'ruler' as Tool2D, icon: Ruler, label: 'Ruler' },
             { id: 'three-point' as Tool2D, icon: Crosshair, label: '3-Pt' },
+            { id: 'volume' as Tool2D, icon: Box, label: 'Volume' },
           ].map((tool) => {
             const Icon = tool.icon;
             const active = activeTool === tool.id;
@@ -453,7 +532,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex rounded bg-slate-950 border border-slate-700 p-0.5">
             {(
               [
@@ -478,6 +557,20 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
                 </button>
               ))}
           </div>
+
+          {scan.metadata.embeddedLines && scan.metadata.embeddedLines.length > 0 && (
+            <button
+              onClick={() => setShowEmbeddedLines((v) => !v)}
+              className={`px-2 py-0.5 rounded text-[11px] border cursor-pointer ${
+                showEmbeddedLines
+                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                  : 'bg-slate-950 border-slate-700 text-slate-400'
+              }`}
+              title="Toggle Keyence embedded line overlays"
+            >
+              VK4 Lines
+            </button>
+          )}
 
           <button
             onClick={fitView}
@@ -547,6 +640,26 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
                   col: processed.sourceRoi.x0 + pxPt.col * processed.stride,
                   row: processed.sourceRoi.y0 + pxPt.row * processed.stride,
                 });
+              } else if (activeTool === 'volume') {
+                if (volumeClosed) {
+                  setVolumePoly([pxPt]);
+                  setVolumeClosed(false);
+                } else if (
+                  volumePoly.length >= 3 &&
+                  Math.hypot(
+                    (pxPt.col - volumePoly[0].col) * zoom,
+                    (pxPt.row - volumePoly[0].row) * zoom
+                  ) < 12
+                ) {
+                  setVolumeClosed(true);
+                } else {
+                  setVolumePoly((prev) => [...prev, pxPt]);
+                }
+              }
+            }}
+            onDoubleClick={() => {
+              if (activeTool === 'volume' && volumePoly.length >= 3) {
+                setVolumeClosed(true);
               }
             }}
             onMouseMove={(e) => {
@@ -630,6 +743,40 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
               <button
                 onClick={() => onRulerChange(null)}
                 className="text-slate-400 hover:text-white ml-1 cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {/* Floating Volume Polygon Hint / Result */}
+          {activeTool === 'volume' && !volumeResult && (
+            <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded bg-slate-950/90 border border-emerald-500/40 text-[11px] text-emerald-300 pointer-events-none">
+              {volumePoly.length === 0
+                ? 'Click points to outline volume region'
+                : `${volumePoly.length} pts · double-click or click start to close`}
+            </div>
+          )}
+          {volumeResult && (
+            <div className="absolute top-2.5 right-2.5 px-2.5 py-1.5 rounded-md bg-slate-950/92 border border-emerald-500/50 text-[11px] font-mono tabular-nums text-emerald-300 shadow-lg flex flex-wrap items-center gap-2.5">
+              <span>Area: {volumeResult.projectedArea.toFixed(1)} {uLabel}²</span>
+              <span>V+: {volumeResult.positiveVol.toFixed(1)} {uLabel}³</span>
+              <span>V−: {volumeResult.negativeVol.toFixed(1)} {uLabel}³</span>
+              <span className="text-sky-300">Net: {volumeResult.netVol.toFixed(1)} {uLabel}³</span>
+              <button
+                onClick={() =>
+                  setVolumeDatum((d) => (d === 'zero' ? 'mean' : 'zero'))
+                }
+                className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-200 cursor-pointer"
+              >
+                Datum: {volumeDatum === 'zero' ? 'Z=0' : 'Mean'}
+              </button>
+              <button
+                onClick={() => {
+                  setVolumePoly([]);
+                  setVolumeClosed(false);
+                }}
+                className="text-slate-400 hover:text-white cursor-pointer"
               >
                 ×
               </button>

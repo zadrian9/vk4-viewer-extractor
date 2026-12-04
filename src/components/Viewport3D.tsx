@@ -6,6 +6,7 @@ import {
   ColormapName,
   DisplayRangeConfig,
   ProcessedScan,
+  ThemeMode,
   Viewport3DRenderMode,
   Viewport3DShading,
   Vk4Scan,
@@ -19,6 +20,7 @@ interface Viewport3DProps {
   colormap: ColormapName;
   displayRangeConfig: DisplayRangeConfig;
   fileBaseName: string;
+  theme?: ThemeMode;
 }
 
 type PreviewRes = 256 | 512 | 1024 | 0; // 0 = Full
@@ -29,6 +31,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   colormap,
   displayRangeConfig,
   fileBaseName,
+  theme = 'dark',
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [renderMode, setRenderMode] = useState<Viewport3DRenderMode>('mesh');
@@ -37,6 +40,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const [previewMaxDim, setPreviewMaxDim] = useState<PreviewRes>(512);
   const [pointSize, setPointSize] = useState<number>(2);
   const [showZeroPlane, setShowZeroPlane] = useState<boolean>(true);
+  const [showGrid, setShowGrid] = useState<boolean>(true);
+  const [showAxes, setShowAxes] = useState<boolean>(true);
   const [wireframe, setWireframe] = useState<boolean>(false);
   const [hover3D, setHover3D] = useState<{ x: number; y: number; z: number } | null>(
     null
@@ -146,6 +151,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.params.Points.threshold = Math.max(1e-6, ctx.extent.maxSpan * 0.015);
       raycaster.setFromCamera(pointer, ctx.camera);
       const hits = raycaster.intersectObject(ctx.surfaceMesh, false);
       if (hits.length > 0) {
@@ -378,8 +384,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         ctx.gridHelper.material.dispose();
       }
     }
-    const grid = new THREE.GridHelper(maxSpan * 1.4, 14, 0x334155, 0x1e293b);
+    const grid = new THREE.GridHelper(
+      maxSpan * 1.4,
+      14,
+      theme === 'light' ? 0x64748b : 0x334155,
+      theme === 'light' ? 0xcbd5e1 : 0x1e293b
+    );
     grid.rotation.x = Math.PI / 2;
+    grid.visible = showGrid;
     ctx.scene.add(grid);
     ctx.gridHelper = grid;
 
@@ -393,6 +405,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     }
     const axes = new THREE.AxesHelper(maxSpan * 0.25);
+    axes.visible = showAxes;
     ctx.scene.add(axes);
     ctx.axesHelper = axes;
 
@@ -410,7 +423,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     wireframe,
     previewMaxDim,
     pointSize,
+    theme,
   ]);
+
+  // Update Three.js clear color & Grid/Axes visibility without rebuilding geometry
+  useEffect(() => {
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+    ctx.renderer.setClearColor(theme === 'light' ? 0xf1f5f9 : 0x090d14, 1);
+    if (ctx.gridHelper) ctx.gridHelper.visible = showGrid;
+    if (ctx.axesHelper) ctx.axesHelper.visible = showAxes;
+  }, [theme, showGrid, showAxes]);
 
   // Apply Z-Exaggeration instantly without rebuilding geometry
   useEffect(() => {
@@ -459,9 +482,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
   return (
     <div className="flex flex-col h-full bg-[#090d14] select-none">
-      {/* 3D Toolbar (single-row 36px aligned with 2D) */}
-      <div className="h-9 shrink-0 flex items-center justify-between gap-2 px-2.5 bg-slate-900/90 border-b border-slate-800 text-xs overflow-x-auto whitespace-nowrap">
-        <div className="flex items-center gap-1.5">
+      {/* 3D Toolbar (wraps cleanly in narrow split panes) */}
+      <div className="min-h-9 py-1 shrink-0 flex flex-wrap items-center justify-between gap-1.5 px-2 bg-slate-900/90 border-b border-slate-800 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex rounded bg-slate-950 border border-slate-700 p-0.5">
             <button
               onClick={() => setRenderMode('mesh')}
@@ -523,6 +546,30 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             </button>
           )}
 
+          <button
+            onClick={() => setShowGrid((g) => !g)}
+            className={`px-1.5 py-0.5 rounded text-[11px] border transition cursor-pointer ${
+              showGrid
+                ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+            title="Toggle 3D reference grid"
+          >
+            Grid
+          </button>
+
+          <button
+            onClick={() => setShowAxes((a) => !a)}
+            className={`px-1.5 py-0.5 rounded text-[11px] border transition cursor-pointer ${
+              showAxes
+                ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+            title="Toggle XYZ origin axes"
+          >
+            Axes
+          </button>
+
           {processed.stats.min < 0 && processed.stats.max > 0 && (
             <button
               onClick={() => setShowZeroPlane((v) => !v)}
@@ -538,7 +585,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <label className="flex items-center gap-1 text-[11px] text-slate-300">
             <span>Z</span>
             <input

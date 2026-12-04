@@ -1,5 +1,10 @@
 import {
+  ColormapName,
   CsvExportOptions,
+  DisplayRangeConfig,
+  ExportFormat,
+  ExportOptions,
+  LoadedFileEntry,
   PointCloudExportOptions,
   ProcessedScan,
   ProcessingSettings,
@@ -12,7 +17,9 @@ import { parseVkFile } from './vk4Parser';
 import { exportStl } from './exporters/stl';
 import { exportPly, exportXyz } from './exporters/pointCloud';
 import { exportCsv } from './exporters/csv';
+import { exportBatchZip } from './exporters/batch';
 import type {
+  WorkerBatchItem,
   WorkerExportResult,
   WorkerRequest,
   WorkerResponse,
@@ -23,7 +30,11 @@ class ScanWorkerClient {
   private nextId = 1;
   private pending = new Map<
     number,
-    { resolve: (val: unknown) => void; reject: (err: Error) => void }
+    {
+      resolve: (val: unknown) => void;
+      reject: (err: Error) => void;
+      onProgress?: (done: number, total: number, fileName: string) => void;
+    }
   >();
 
   private getWorker(): Worker | null {
@@ -41,6 +52,10 @@ class ScanWorkerClient {
           const msg = e.data;
           const entry = this.pending.get(msg.id);
           if (!entry) return;
+          if (msg.ok && msg.type === 'progress') {
+            entry.onProgress?.(msg.done, msg.total, msg.fileName);
+            return;
+          }
           this.pending.delete(msg.id);
           if (!msg.ok) {
             entry.reject(new Error(msg.error));
@@ -53,7 +68,6 @@ class ScanWorkerClient {
           }
         };
         this.worker.onerror = (ev) => {
-          // Reject all pending requests so promises never hang forever
           const err = new Error(ev.message || 'Scan worker crashed');
           for (const entry of this.pending.values()) {
             entry.reject(err);
@@ -71,7 +85,8 @@ class ScanWorkerClient {
 
   private callWorker<T>(
     buildReq: (id: number) => { req: WorkerRequest; transfers?: Transferable[] },
-    fallback: () => T | Promise<T>
+    fallback: () => T | Promise<T>,
+    onProgress?: (done: number, total: number, fileName: string) => void
   ): Promise<T> {
     const worker = this.getWorker();
     if (!worker) {
@@ -82,6 +97,7 @@ class ScanWorkerClient {
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
+        onProgress,
       });
       try {
         const { req, transfers } = buildReq(id);
@@ -240,6 +256,92 @@ class ScanWorkerClient {
     } catch {
       const out = exportCsv(processed, metadata, options);
       return { blob: out.blob, count: out.rowCount };
+    }
+  }
+
+  async exportBatchZip(
+    entries: LoadedFileEntry[],
+    format: ExportFormat,
+    options: ExportOptions,
+    colormap: ColormapName,
+    onProgress?: (done: number, total: number, fileName: string) => void,
+    displayRangeConfig?: DisplayRangeConfig | null
+  ): Promise<Blob> {
+    // Textured & PNG exports use Canvas APIs / image blobs on main thread;
+    // STL, PLY, XYZ, and CSV batch exports run inside the Web Worker!
+    const worker = this.getWorker();
+    if (!worker || format === 'textured' || format === 'images') {
+      return exportBatchZip(
+        entries,
+        format,
+        options,
+        colormap,
+        onProgress,
+        displayRangeConfig
+      );
+    }
+
+    const items: WorkerBatchItem[] = [];
+    const transfers: Transferable[] = [];
+    for (const entry of entries) {
+      let rawBuffer: ArrayBuffer | null = null;
+      if (!entry.processed && entry.rawBlob) {
+        rawBuffer = await entry.rawBlob.arrayBuffer();
+        transfers.push(rawBuffer);
+      }
+      items.push({
+        id: entry.id,
+        fileName: entry.fileName,
+        isDemo: entry.metadata.sourceFormat === 'demo',
+        settings: entry.settings,
+        rawBuffer,
+        processed: entry.processed,
+        metadata: entry.metadata,
+      });
+    }
+
+    try {
+      const res = await this.callWorker<WorkerExportResult>(
+        (id) => ({
+          req: {
+            id,
+            type: 'export-batch',
+            items,
+            format,
+            options,
+            colormap,
+            displayRangeConfig,
+          },
+          transfers,
+        }),
+        async () => {
+          const b = await exportBatchZip(
+            entries,
+            format,
+            options,
+            colormap,
+            onProgress,
+            displayRangeConfig
+          );
+          return {
+            buffer: await b.arrayBuffer(),
+            mime: 'application/zip',
+            ext: 'zip',
+            count: entries.length,
+          };
+        },
+        onProgress
+      );
+      return new Blob([res.buffer], { type: res.mime });
+    } catch {
+      return exportBatchZip(
+        entries,
+        format,
+        options,
+        colormap,
+        onProgress,
+        displayRangeConfig
+      );
     }
   }
 }

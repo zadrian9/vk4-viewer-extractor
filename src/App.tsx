@@ -3,11 +3,16 @@ import {
   Columns2,
   Eye,
   FileUp,
+  GitCompare,
   HelpCircle,
   Loader2,
   Microscope,
+  Moon,
   Palette,
+  PanelLeft,
+  PanelRight,
   Sparkles,
+  Sun,
 } from 'lucide-react';
 import {
   ColormapName,
@@ -17,11 +22,13 @@ import {
   PixelPoint,
   ProcessingSettings,
   ProfileLine,
+  QcRule,
   RulerPoints,
+  ThemeMode,
   Viewport2DLayer,
 } from './types/vk4';
 import { COLORMAP_OPTIONS } from './core/colormaps';
-import { createDemoVk4Scan } from './core/vk4Parser';
+import { createDemoVk4Scan, createScanThumbnailUrl } from './core/vk4Parser';
 import {
   createDefaultSettings,
   processScan,
@@ -29,6 +36,7 @@ import {
   unitMultiplierFromUm,
 } from './core/processing';
 import { baseNameWithoutExt } from './core/exporters/batch';
+import { evaluateQc, loadQcRules, saveQcRules } from './core/qc';
 import { scanWorker } from './core/workerClient';
 import {
   broadcastStorageEvent,
@@ -73,6 +81,9 @@ import { Viewport3D } from './components/Viewport3D';
 import { ProfileChart } from './components/ProfileChart';
 import { ProcessingPanel } from './components/ProcessingPanel';
 import { ExportPanel } from './components/ExportPanel';
+import { QcPanel } from './components/QcPanel';
+import { BearingCurveModal } from './components/BearingCurveModal';
+import { CompareView } from './components/CompareView';
 import {
   StorageFirstRunModal,
   StorageFooterMeter,
@@ -80,7 +91,7 @@ import {
   StorageSettingsModal,
 } from './components/StorageUI';
 
-type ViewLayout = 'split' | '3d' | '2d';
+type ViewLayout = 'split' | '3d' | '2d' | 'compare';
 
 const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
   activeTab: 'stl',
@@ -97,6 +108,7 @@ const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
     downsample: 1,
     downsampleMethod: 'average',
     textureSource: 'rgb',
+    matchViewportContrast: true,
   },
   pointCloud: {
     format: 'ply',
@@ -111,10 +123,36 @@ const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
     includeIntensity: false,
     precision: 4,
   },
+  images: {
+    matchViewportContrast: true,
+    burnScaleBar: false,
+  },
 };
 
+const MAX_HYDRATED_SCANS = 3;
+
+function evictInactiveScans(
+  entries: LoadedFileEntry[],
+  keepIds: Set<string>
+): LoadedFileEntry[] {
+  let hydratedCount = entries.filter((e) => e.hydrated).length;
+  if (hydratedCount <= MAX_HYDRATED_SCANS) return entries;
+  return entries.map((e) => {
+    if (!e.hydrated || keepIds.has(e.id) || hydratedCount <= MAX_HYDRATED_SCANS) {
+      return e;
+    }
+    hydratedCount--;
+    return {
+      ...e,
+      scan: null,
+      processed: null,
+      hydrated: false,
+    };
+  });
+}
+
 function toStoredRecord(entry: LoadedFileEntry): StoredScanRecord {
-  const isDemo = entry.scan.metadata.sourceFormat === 'demo';
+  const isDemo = entry.metadata.sourceFormat === 'demo';
   return {
     schemaVersion: SCHEMA_VERSION,
     id: entry.id,
@@ -130,9 +168,30 @@ function toStoredRecord(entry: LoadedFileEntry): StoredScanRecord {
 export default function App() {
   const [files, setFiles] = useState<LoadedFileEntry[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [compareAId, setCompareAId] = useState<string | null>(null);
+  const [compareBId, setCompareBId] = useState<string | null>(null);
   const [viewLayout, setViewLayout] = useState<ViewLayout>('split');
+  const [leftOpen, setLeftOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [rightOpen, setRightOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return localStorage.getItem('vk4_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [splitRatio, setSplitRatio] = useState<number>(50);
-  const [rightTab, setRightTab] = useState<'calibrate' | 'export'>('calibrate');
+  const [rightTab, setRightTab] = useState<'calibrate' | 'export' | 'qc'>('calibrate');
+  const [qcRules, setQcRules] = useState<QcRule[]>(() => loadQcRules());
+  const [showBearingModal, setShowBearingModal] = useState<boolean>(false);
+  const [historyVersion, setHistoryVersion] = useState<number>(0);
+  const historyRef = useRef<
+    Map<string, { past: ProcessingSettings[]; future: ProcessingSettings[] }>
+  >(new Map());
   const [displayRangeConfig, setDisplayRangeConfig] = useState<DisplayRangeConfig>({
     minPct: 0,
     maxPct: 100,
@@ -235,21 +294,28 @@ export default function App() {
       blobOverride?: Map<string, Blob>
     ): Promise<LoadedFileEntry[]> => {
       const hydrated: LoadedFileEntry[] = [];
-      for (const rec of records) {
+      for (let i = 0; i < records.length; i++) {
+        const rec = records[i];
         try {
           if (rec.isDemo) {
             const scan = createDemoVk4Scan();
             scan.id = rec.id;
             const mergedSettings = { ...createDefaultSettings(), ...rec.settings };
-            const processed = await scanWorker.process(scan, mergedSettings);
+            const keepFull = i < MAX_HYDRATED_SCANS;
+            const processed = keepFull
+              ? await scanWorker.process(scan, mergedSettings)
+              : null;
             hydrated.push({
               id: rec.id,
               fileName: rec.fileName,
               fileSize: rec.fileSize,
-              scan,
+              metadata: scan.metadata,
+              scan: keepFull ? scan : null,
               settings: mergedSettings,
               processed,
               rawBlob: null,
+              thumbnailUrl: createScanThumbnailUrl(scan),
+              hydrated: keepFull,
               updatedAt: rec.updatedAt,
             });
             continue;
@@ -261,15 +327,21 @@ export default function App() {
           const scan = await scanWorker.parseFile(buf, rec.fileName);
           scan.id = rec.id;
           const mergedSettings = { ...createDefaultSettings(), ...rec.settings };
-          const processed = await scanWorker.process(scan, mergedSettings);
+          const keepFull = i < MAX_HYDRATED_SCANS;
+          const processed = keepFull
+            ? await scanWorker.process(scan, mergedSettings)
+            : null;
           hydrated.push({
             id: rec.id,
             fileName: rec.fileName,
             fileSize: rec.fileSize,
-            scan,
+            metadata: scan.metadata,
+            scan: keepFull ? scan : null,
             settings: mergedSettings,
             processed,
             rawBlob: blob,
+            thumbnailUrl: createScanThumbnailUrl(scan),
+            hydrated: keepFull,
             updatedAt: rec.updatedAt,
           });
         } catch {
@@ -280,6 +352,119 @@ export default function App() {
     },
     []
   );
+
+  // Sync Light/Dark theme class on document root
+  useEffect(() => {
+    document.documentElement.classList.toggle('theme-light', theme === 'light');
+    try {
+      localStorage.setItem('vk4_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  // Auto-collapse sidebars when viewport crosses below 1024px
+  useEffect(() => {
+    let wasWide = window.innerWidth >= 1024;
+    const onResize = () => {
+      const isWide = window.innerWidth >= 1024;
+      if (wasWide && !isWide) {
+        setLeftOpen(false);
+        setRightOpen(false);
+      }
+      wasWide = isWide;
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Keep compareAId / compareBId valid as files list changes
+  useEffect(() => {
+    if (files.length === 0) {
+      setCompareAId(null);
+      setCompareBId(null);
+      return;
+    }
+    setCompareAId((cur) =>
+      cur && files.some((f) => f.id === cur) ? cur : activeId ?? files[0].id
+    );
+    setCompareBId((cur) => {
+      if (cur && files.some((f) => f.id === cur)) return cur;
+      const fallbackA = activeId ?? files[0].id;
+      return files.find((f) => f.id !== fallbackA)?.id ?? files[0].id;
+    });
+  }, [files, activeId]);
+
+  // Lazy re-hydration when user selects a RAM-evicted scan (active or compare)
+  useEffect(() => {
+    const keepIds = new Set<string>();
+    if (activeId) keepIds.add(activeId);
+    if (viewLayout === 'compare') {
+      if (compareAId) keepIds.add(compareAId);
+      if (compareBId) keepIds.add(compareBId);
+    }
+
+    const targets = files.filter((f) => keepIds.has(f.id) && !f.hydrated);
+    if (targets.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const entry of targets) {
+        if (cancelled) return;
+        try {
+          setLoadingMsg(`Re-hydrating ${entry.fileName}...`);
+          let scan = entry.scan;
+          let blob = entry.rawBlob;
+          if (!scan) {
+            if (entry.metadata.sourceFormat === 'demo') {
+              scan = createDemoVk4Scan();
+              scan.id = entry.id;
+            } else {
+              blob = blob ?? (await idbGetBlob(entry.id));
+              if (!blob) throw new Error('Missing cached scan binary.');
+              const buf = await blob.arrayBuffer();
+              scan = await scanWorker.parseFile(buf, entry.fileName);
+              scan.id = entry.id;
+            }
+          }
+          const processed = await scanWorker.process(scan, entry.settings);
+          if (cancelled) return;
+          const thumb = entry.thumbnailUrl ?? createScanThumbnailUrl(scan);
+          setFiles((prev) =>
+            evictInactiveScans(
+              prev.map((f) =>
+                f.id === entry.id
+                  ? {
+                      ...f,
+                      scan,
+                      metadata: scan.metadata,
+                      processed,
+                      rawBlob: blob,
+                      thumbnailUrl: thumb,
+                      hydrated: true,
+                    }
+                  : f
+              ),
+              keepIds
+            )
+          );
+        } catch (err) {
+          if (!cancelled) {
+            setErrorMsg(
+              `Failed to load "${entry.fileName}": ${
+                err instanceof Error ? err.message : String(err)
+              }`
+            );
+          }
+        }
+      }
+      if (!cancelled) setLoadingMsg(null);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, compareAId, compareBId, files, viewLayout]);
 
   const persistEntryNow = useCallback(
     async (entry: LoadedFileEntry, includeBlob: boolean) => {
@@ -588,11 +773,11 @@ export default function App() {
 
         if (migrateExisting && filesRef.current.length > 0) {
           for (const entry of filesRef.current) {
-            await writeFolderRecord(
-              handle,
-              toStoredRecord(entry),
-              entry.rawBlob ?? null
-            );
+            const blobForFolder =
+              entry.metadata.sourceFormat === 'demo'
+                ? null
+                : entry.rawBlob ?? (await idbGetBlob(entry.id));
+            await writeFolderRecord(handle, toStoredRecord(entry), blobForFolder);
           }
         }
         await reconcileAndLoadFolder(handle);
@@ -697,6 +882,8 @@ export default function App() {
 
   const handleClearBrowserCache = useCallback(async () => {
     await clearBrowserCacheOnly();
+    historyRef.current.clear();
+    setHistoryVersion((v) => v + 1);
     setFiles([]);
     setActiveId(null);
     setDirHandle(null);
@@ -734,10 +921,13 @@ export default function App() {
             id: scan.id,
             fileName: file.name,
             fileSize: file.size,
+            metadata: scan.metadata,
             scan,
             settings,
             processed,
             rawBlob,
+            thumbnailUrl: createScanThumbnailUrl(scan),
+            hydrated: true,
             updatedAt: Date.now(),
           };
           loaded.push(entry);
@@ -753,7 +943,8 @@ export default function App() {
 
       setLoadingMsg(null);
       if (loaded.length > 0) {
-        setFiles((prev) => [...prev, ...loaded]);
+        const keep = new Set([loaded[0].id]);
+        setFiles((prev) => evictInactiveScans([...prev, ...loaded], keep));
         setActiveId(loaded[0].id);
       }
     },
@@ -769,59 +960,36 @@ export default function App() {
       id: scan.id,
       fileName: scan.metadata.fileName,
       fileSize: 0,
+      metadata: scan.metadata,
       scan,
       settings,
       processed,
       rawBlob: null,
+      thumbnailUrl: createScanThumbnailUrl(scan),
+      hydrated: true,
       updatedAt: Date.now(),
     };
-    setFiles((prev) => [...prev, entry]);
+    setFiles((prev) => evictInactiveScans([...prev, entry], new Set([entry.id])));
     setActiveId(entry.id);
     await persistEntryNow(entry, false);
   }, [persistEntryNow]);
 
-  // Global keyboard shortcuts (1-5 tools, F fit view, V cycle layout, Esc reset)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'SELECT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === '1') setTool2D('pan');
-      else if (e.key === '2') setTool2D('roi');
-      else if (e.key === '3') setTool2D('profile');
-      else if (e.key === '4') setTool2D('ruler');
-      else if (e.key === '5') setTool2D('three-point');
-      else if (e.key === 'f' || e.key === 'F') setFitTrigger((n) => n + 1);
-      else if (e.key === 'v' || e.key === 'V') {
-        setViewLayout((cur) =>
-          cur === 'split' ? '3d' : cur === '3d' ? '2d' : 'split'
-        );
-      } else if (e.key === 'Escape') {
-        setProfileLine(null);
-        setProfileHoverIdx(null);
-        setRuler(null);
-        setTool2D('pan');
-        setShowShortcuts(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
   const updateActiveSettings = useCallback(
-    async (nextSettings: ProcessingSettings) => {
-      if (!activeEntry) return;
+    async (nextSettings: ProcessingSettings, recordHistory = true) => {
+      if (!activeEntry || !activeEntry.scan) return;
       const targetId = activeEntry.id;
       const targetScan = activeEntry.scan;
       const prevSettings = activeEntry.settings;
       const updatedAt = Date.now();
+
+      if (recordHistory) {
+        const stack = historyRef.current.get(targetId) ?? { past: [], future: [] };
+        stack.past.push(prevSettings);
+        if (stack.past.length > 40) stack.past.shift();
+        stack.future = [];
+        historyRef.current.set(targetId, stack);
+        setHistoryVersion((v) => v + 1);
+      }
 
       // Rescale STL baseThickness automatically when output unit changes
       if (nextSettings.unit !== prevSettings.unit) {
@@ -880,9 +1048,99 @@ export default function App() {
     [activeEntry, scheduleDebouncedSave]
   );
 
+  const activeHistory = useMemo(() => {
+    void historyVersion;
+    if (!activeId) return { canUndo: false, canRedo: false };
+    const stack = historyRef.current.get(activeId);
+    return {
+      canUndo: (stack?.past.length ?? 0) > 0,
+      canRedo: (stack?.future.length ?? 0) > 0,
+    };
+  }, [activeId, historyVersion]);
+
+  const handleUndo = useCallback(() => {
+    if (!activeEntry || !activeEntry.scan) return;
+    const stack = historyRef.current.get(activeEntry.id);
+    const prev = stack?.past.pop();
+    if (!prev || !stack) return;
+    stack.future.push(activeEntry.settings);
+    setHistoryVersion((v) => v + 1);
+    void updateActiveSettings(prev, false);
+  }, [activeEntry, updateActiveSettings]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeEntry || !activeEntry.scan) return;
+    const stack = historyRef.current.get(activeEntry.id);
+    const next = stack?.future.pop();
+    if (!next || !stack) return;
+    stack.past.push(activeEntry.settings);
+    setHistoryVersion((v) => v + 1);
+    void updateActiveSettings(next, false);
+  }, [activeEntry, updateActiveSettings]);
+
+  // Global keyboard shortcuts (1-6 tools, Ctrl+Z/Y undo/redo, F fit view, V cycle layout, Esc reset)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        const low = e.key.toLowerCase();
+        if (low === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+        if (low === 'y' || (low === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        return;
+      }
+      if (e.key === '1') setTool2D('pan');
+      else if (e.key === '2') setTool2D('roi');
+      else if (e.key === '3') setTool2D('profile');
+      else if (e.key === '4') setTool2D('ruler');
+      else if (e.key === '5') setTool2D('three-point');
+      else if (e.key === '6') setTool2D('volume');
+      else if (e.key === '[') setLeftOpen((o) => !o);
+      else if (e.key === ']') setRightOpen((o) => !o);
+      else if (e.key === 'f' || e.key === 'F') setFitTrigger((n) => n + 1);
+      else if (e.key === 'v' || e.key === 'V') {
+        setViewLayout((cur) =>
+          cur === 'split'
+            ? '3d'
+            : cur === '3d'
+            ? '2d'
+            : cur === '2d'
+            ? 'compare'
+            : 'split'
+        );
+      } else if (e.key === 'Escape') {
+        setProfileLine(null);
+        setProfileHoverIdx(null);
+        setRuler(null);
+        setTool2D('pan');
+        setShowShortcuts(false);
+        setShowBearingModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRedo, handleUndo]);
+
   const handleRemoveFile = useCallback(
     async (id: string) => {
       const target = filesRef.current.find((f) => f.id === id);
+      historyRef.current.delete(id);
       const pending = pendingSavesRef.current.get(id);
       if (pending !== undefined) {
         window.clearTimeout(pending);
@@ -905,7 +1163,7 @@ export default function App() {
         target
       ) {
         const assetName =
-          target.scan.metadata.sourceFormat === 'demo'
+          target.metadata.sourceFormat === 'demo'
             ? null
             : makeAssetFileName(id, target.fileName);
         await deleteFolderRecord(dirHandleRef.current, id, assetName).catch((err) => {
@@ -943,6 +1201,16 @@ export default function App() {
     return s ? { col: s.col, row: s.row } : null;
   }, [profileSamples, profileHoverIdx]);
 
+  const activeQcEval = useMemo(() => {
+    if (!activeEntry?.processed) return null;
+    return evaluateQc(activeEntry.processed.stats, qcRules);
+  }, [activeEntry?.processed, qcRules]);
+
+  const handleQcRulesChange = useCallback((next: QcRule[]) => {
+    setQcRules(next);
+    saveQcRules(next);
+  }, []);
+
   return (
     <div
       className="flex flex-col h-screen w-screen overflow-hidden bg-[#0b0f17] text-slate-100"
@@ -962,22 +1230,33 @@ export default function App() {
       }}
     >
       {/* Top Workstation Header */}
-      <header className="h-11 shrink-0 flex items-center justify-between px-3 border-b border-slate-800 bg-slate-900/95 gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="h-11 shrink-0 flex items-center justify-between px-2.5 border-b border-slate-800 bg-slate-900/95 gap-2 overflow-x-auto">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <button
+            onClick={() => setLeftOpen((o) => !o)}
+            className={`p-1.5 rounded border transition cursor-pointer ${
+              leftOpen
+                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+            title="Toggle Left Scans & Stats Sidebar ([)"
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+          </button>
           <div className="w-7 h-7 rounded-md bg-sky-500/15 border border-sky-500/40 flex items-center justify-center shrink-0">
             <Microscope className="w-4 h-4 text-sky-400" />
           </div>
-          <div className="leading-tight truncate">
-            <h1 className="text-xs font-semibold tracking-wide text-slate-100">
-              VK4 Viewer & Extractor
+          <div className="leading-tight">
+            <h1 className="text-xs font-semibold tracking-wide text-slate-100 whitespace-nowrap">
+              VK4 Viewer &amp; Extractor
             </h1>
-            <p className="text-[10px] text-slate-400 truncate">
-              Keyence .vk4 / .vk6 Confocal Height Inspector & Mesh/Point Exporter
+            <p className="hidden xl:block text-[10px] text-slate-400 whitespace-nowrap">
+              Keyence .vk4 / .vk6 Confocal Height Inspector &amp; Mesh/Point Exporter
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {loadingMsg && (
             <span className="inline-flex items-center gap-1.5 text-xs text-sky-300 font-mono">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1050,8 +1329,16 @@ export default function App() {
                     Keyboard Shortcuts
                   </div>
                   <div className="flex justify-between text-slate-300">
-                    <span className="text-sky-300">1 – 5</span>
-                    <span>Inspect / ROI / Prof / Ruler / 3-Pt</span>
+                    <span className="text-sky-300">1 – 6</span>
+                    <span>Pan / ROI / Prof / Ruler / 3-Pt / Vol</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-sky-300">Ctrl+Z / Y</span>
+                    <span>Undo / Redo calibration</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-sky-300">[ / ]</span>
+                    <span>Toggle Left / Right sidebars</span>
                   </div>
                   <div className="flex justify-between text-slate-300">
                     <span className="text-sky-300">F</span>
@@ -1059,7 +1346,7 @@ export default function App() {
                   </div>
                   <div className="flex justify-between text-slate-300">
                     <span className="text-sky-300">V</span>
-                    <span>Cycle Split / 3D / 2D</span>
+                    <span>Cycle Split / 3D / 2D / Cmp</span>
                   </div>
                   <div className="flex justify-between text-slate-300">
                     <span className="text-sky-300">Esc</span>
@@ -1068,15 +1355,28 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            <button
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              className="p-1 rounded bg-slate-950 border border-slate-700 text-slate-400 hover:text-sky-300 cursor-pointer"
+              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-3.5 h-3.5" />
+              ) : (
+                <Moon className="w-3.5 h-3.5" />
+              )}
+            </button>
           </div>
 
           {/* View Mode Toggle */}
           <div className="inline-flex rounded-md bg-slate-950 border border-slate-700 p-0.5 text-xs">
             {(
               [
-                { id: 'split', label: 'Split 2D+3D', icon: Columns2 },
-                { id: '3d', label: '3D Only', icon: Eye },
-                { id: '2d', label: '2D Only', icon: Eye },
+                { id: 'split', label: 'Split', icon: Columns2 },
+                { id: '3d', label: '3D', icon: Eye },
+                { id: '2d', label: '2D', icon: Eye },
+                { id: 'compare', label: 'Compare', icon: GitCompare },
               ] as const
             ).map((v) => {
               const Icon = v.icon;
@@ -1084,7 +1384,7 @@ export default function App() {
                 <button
                   key={v.id}
                   onClick={() => setViewLayout(v.id)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium transition cursor-pointer ${
                     viewLayout === v.id
                       ? 'bg-sky-500/20 text-sky-300'
                       : 'text-slate-400 hover:text-slate-200'
@@ -1096,44 +1396,70 @@ export default function App() {
               );
             })}
           </div>
+
+          <button
+            onClick={() => setRightOpen((o) => !o)}
+            className={`p-1.5 rounded border transition cursor-pointer ${
+              rightOpen
+                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+            title="Toggle Right Calibrate / Export / QC Inspector (])"
+          >
+            <PanelRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       </header>
 
       {/* Main 3-Column Workstation */}
       <div className="flex-1 min-h-0 flex">
         {/* Left Sidebar: Files + Stats/Metadata + Storage Footer */}
-        <aside className="w-64 shrink-0 flex flex-col border-r border-slate-800 bg-slate-900/60 min-h-0">
-          <FileSidebar
-            files={files}
-            activeId={activeId}
-            onSelect={setActiveId}
-            onRemove={handleRemoveFile}
-            onUploadFiles={loadRawFiles}
-            onLoadDemo={handleLoadDemo}
-          />
-          {activeEntry?.processed ? (
-            <MetadataStatsPanel
-              metadata={activeEntry.scan.metadata}
-              processed={activeEntry.processed}
+        {leftOpen && (
+          <aside className="w-64 shrink-0 flex flex-col border-r border-slate-800 bg-slate-900/60 min-h-0">
+            <FileSidebar
+              files={files}
+              activeId={activeId}
+              onSelect={setActiveId}
+              onRemove={handleRemoveFile}
+              onUploadFiles={loadRawFiles}
+              onLoadDemo={handleLoadDemo}
             />
-          ) : (
-            <div className="flex-1 flex items-center justify-center p-4 text-center text-xs text-slate-500">
-              Load a .vk4 or .vk6 scan to inspect surface roughness stats &amp; microscope metadata.
-            </div>
-          )}
-          <StorageFooterMeter
-            mode={storageMode}
-            estimate={storageEstimate}
-            currentItemBytes={currentItemBytes}
-            persistState={persistState}
-            onRequestPersist={handleRequestPersist}
-            onOpenSettings={() => setShowStorageModal(true)}
-          />
-        </aside>
+            {activeEntry?.processed ? (
+              <MetadataStatsPanel
+                metadata={activeEntry.metadata}
+                processed={activeEntry.processed}
+                onOpenBearingCurve={() => setShowBearingModal(true)}
+              />
+            ) : (
+              <div className="flex-1 flex items-center justify-center p-4 text-center text-xs text-slate-500">
+                Load a .vk4 or .vk6 scan to inspect surface roughness stats &amp; microscope metadata.
+              </div>
+            )}
+            <StorageFooterMeter
+              mode={storageMode}
+              estimate={storageEstimate}
+              currentItemBytes={currentItemBytes}
+              persistState={persistState}
+              onRequestPersist={handleRequestPersist}
+              onOpenSettings={() => setShowStorageModal(true)}
+            />
+          </aside>
+        )}
 
-        {/* Center Stage: Viewports + Cross-section Profile */}
+        {/* Center Stage: Viewports + Cross-section Profile or Compare View */}
         <main className="flex-1 min-w-0 min-h-0 flex flex-col">
-          {activeEntry?.processed ? (
+          {viewLayout === 'compare' && files.length > 0 ? (
+            <CompareView
+              files={files}
+              scanAId={compareAId}
+              scanBId={compareBId}
+              onSelectA={setCompareAId}
+              onSelectB={setCompareBId}
+              colormap={colormap}
+              displayRangeConfig={displayRangeConfig}
+              theme={theme}
+            />
+          ) : activeEntry?.processed && activeEntry.scan ? (
             <>
               <div ref={splitContainerRef} className="flex-1 min-h-0 flex">
                 {(viewLayout === 'split' || viewLayout === '2d') && (
@@ -1164,6 +1490,7 @@ export default function App() {
                       onRulerChange={setRuler}
                       threePoints={activeEntry.settings.threePoints}
                       onAddThreePoint={handleAddThreePoint}
+                      theme={theme}
                     />
                   </div>
                 )}
@@ -1205,6 +1532,7 @@ export default function App() {
                       colormap={colormap}
                       displayRangeConfig={displayRangeConfig}
                       fileBaseName={baseNameWithoutExt(activeEntry.fileName)}
+                      theme={theme}
                     />
                   </div>
                 )}
@@ -1223,19 +1551,27 @@ export default function App() {
                 />
               )}
             </>
+          ) : activeEntry ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 bg-[#090d14] text-slate-400 gap-3">
+              <Loader2 className="w-7 h-7 animate-spin text-sky-400" />
+              <p className="text-xs font-mono">
+                Restoring {activeEntry.fileName} from local cache...
+              </p>
+            </div>
           ) : (
             <EmptyDropState onDropFiles={loadRawFiles} onLoadDemo={handleLoadDemo} />
           )}
         </main>
 
-        {/* Right Inspector: Tabbed Calibrate & Export */}
-        <aside className="w-76 shrink-0 flex flex-col border-l border-slate-800 bg-slate-900/60 min-h-0 overflow-hidden">
-          {activeEntry?.processed ? (
+        {/* Right Inspector: Tabbed Calibrate, Export & QC */}
+        {rightOpen && (
+          <aside className="w-76 shrink-0 flex flex-col border-l border-slate-800 bg-slate-900/60 min-h-0 overflow-hidden">
+          {activeEntry?.processed && activeEntry.scan ? (
             <>
-              <div className="grid grid-cols-2 gap-1 p-1.5 border-b border-slate-800 bg-slate-900/90 shrink-0">
+              <div className="grid grid-cols-3 gap-1 p-1.5 border-b border-slate-800 bg-slate-900/90 shrink-0">
                 <button
                   onClick={() => setRightTab('calibrate')}
-                  className={`py-1.5 px-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                  className={`py-1.5 px-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
                     rightTab === 'calibrate'
                       ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
                       : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -1245,18 +1581,36 @@ export default function App() {
                 </button>
                 <button
                   onClick={() => setRightTab('export')}
-                  className={`py-1.5 px-2 rounded-md text-xs font-medium transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`py-1.5 px-1.5 rounded-md text-xs font-medium transition flex items-center justify-center gap-1 cursor-pointer ${
                     rightTab === 'export'
                       ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
                       : 'text-slate-400 hover:text-slate-200 border border-transparent'
                   }`}
                 >
                   <span>Export</span>
-                  <span className="px-1.5 py-0.2 rounded text-[10px] font-mono uppercase bg-slate-800 text-sky-300">
+                  <span className="px-1 rounded text-[9px] font-mono uppercase bg-slate-800 text-sky-300">
                     {exportOptions.activeTab === 'images'
                       ? '2D'
                       : exportOptions.activeTab}
                   </span>
+                </button>
+                <button
+                  onClick={() => setRightTab('qc')}
+                  className={`py-1.5 px-1.5 rounded-md text-xs font-medium transition flex items-center justify-center gap-1 cursor-pointer ${
+                    rightTab === 'qc'
+                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  <span>QC</span>
+                  {activeQcEval && activeQcEval.overall !== 'none' && (
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        activeQcEval.overall === 'pass' ? 'bg-emerald-400' : 'bg-rose-400'
+                      }`}
+                      title={`QC ${activeQcEval.overall.toUpperCase()}`}
+                    />
+                  )}
                 </button>
               </div>
 
@@ -1269,21 +1623,47 @@ export default function App() {
                     displayRangeConfig={displayRangeConfig}
                     onDisplayRangeChange={setDisplayRangeConfig}
                     onChange={updateActiveSettings}
+                    onApplyPresetExport={(expPatch) =>
+                      setExportOptions((prev) => ({
+                        ...prev,
+                        ...expPatch,
+                        stl: { ...prev.stl, ...expPatch.stl },
+                        textured: { ...prev.textured, ...expPatch.textured },
+                        pointCloud: { ...prev.pointCloud, ...expPatch.pointCloud },
+                        csv: { ...prev.csv, ...expPatch.csv },
+                        images: { ...prev.images, ...expPatch.images },
+                      }))
+                    }
                     onStartThreePointPick={() => {
                       setTool2D('three-point');
                       if (viewLayout === '3d') setViewLayout('split');
                     }}
+                    canUndo={activeHistory.canUndo}
+                    canRedo={activeHistory.canRedo}
+                    onUndo={handleUndo}
+                    onRedo={handleRedo}
                   />
                 </div>
-              ) : (
+              ) : rightTab === 'export' ? (
                 <ExportPanel
                   scan={activeEntry.scan}
                   processed={activeEntry.processed}
                   allFiles={files}
                   colormap={colormap}
+                  displayRangeConfig={displayRangeConfig}
                   options={exportOptions}
                   onChange={setExportOptions}
                 />
+              ) : (
+                <div className="flex-1 overflow-y-auto min-h-0">
+                  <QcPanel
+                    rules={qcRules}
+                    onChangeRules={handleQcRulesChange}
+                    activeProcessed={activeEntry.processed}
+                    activeFileName={activeEntry.fileName}
+                    allFiles={files}
+                  />
+                </div>
               )}
             </>
           ) : (
@@ -1293,7 +1673,18 @@ export default function App() {
             </div>
           )}
         </aside>
+        )}
       </div>
+
+      {/* ISO 25178 Bearing Area Curve Modal */}
+      {activeEntry?.processed && (
+        <BearingCurveModal
+          open={showBearingModal}
+          onClose={() => setShowBearingModal(false)}
+          processed={activeEntry.processed}
+          fileName={activeEntry.fileName}
+        />
+      )}
 
       {/* First-Run Local Storage Choice Modal */}
       <StorageFirstRunModal

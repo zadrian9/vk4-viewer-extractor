@@ -1,6 +1,13 @@
 import { zipSync } from 'fflate';
-import { ColormapName, ExportFormat, ExportOptions, LoadedFileEntry } from '../../types/vk4';
+import {
+  ColormapName,
+  DisplayRangeConfig,
+  ExportFormat,
+  ExportOptions,
+  LoadedFileEntry,
+} from '../../types/vk4';
 import { processScan } from '../processing';
+import { createDemoVk4Scan, parseVkFile } from '../vk4Parser';
 import { exportCsv } from './csv';
 import { exportHeightPng, exportHeightTiff, exportMetadataJson } from './images';
 import { exportPly, exportXyz } from './pointCloud';
@@ -11,13 +18,34 @@ export function baseNameWithoutExt(fileName: string): string {
   return fileName.replace(/\.(vk4|vk6)$/i, '');
 }
 
+export async function ensureHydratedScan(entry: LoadedFileEntry) {
+  if (entry.scan) {
+    return {
+      scan: entry.scan,
+      processed: entry.processed ?? processScan(entry.scan, entry.settings),
+    };
+  }
+  if (entry.metadata.sourceFormat === 'demo') {
+    const scan = createDemoVk4Scan();
+    scan.id = entry.id;
+    return { scan, processed: processScan(scan, entry.settings) };
+  }
+  if (entry.rawBlob) {
+    const buf = await entry.rawBlob.arrayBuffer();
+    const scan = parseVkFile(buf, entry.fileName, entry.id);
+    return { scan, processed: processScan(scan, entry.settings) };
+  }
+  throw new Error(`Scan binary for "${entry.fileName}" is not loaded.`);
+}
+
 export async function exportSingleToBlob(
   entry: LoadedFileEntry,
   format: ExportFormat,
   options: ExportOptions,
-  colormap: ColormapName
+  colormap: ColormapName,
+  displayRangeConfig?: DisplayRangeConfig | null
 ): Promise<{ blob: Blob; ext: string }> {
-  const processed = entry.processed ?? processScan(entry.scan, entry.settings);
+  const { scan, processed } = await ensureHydratedScan(entry);
   switch (format) {
     case 'stl': {
       const { blob } = exportStl(
@@ -28,12 +56,14 @@ export async function exportSingleToBlob(
       return { blob, ext: 'stl' };
     }
     case 'textured': {
+      const range = options.textured.matchViewportContrast ? displayRangeConfig : null;
       if (options.textured.format === 'glb') {
         const { blob } = await exportGlb(
           processed,
           options.textured,
           colormap,
-          entry.scan.nativeHeightLut
+          scan.nativeHeightLut,
+          range
         );
         return { blob, ext: 'glb' };
       }
@@ -41,8 +71,9 @@ export async function exportSingleToBlob(
         processed,
         options.textured,
         colormap,
-        entry.scan.nativeHeightLut,
-        baseNameWithoutExt(entry.fileName)
+        scan.nativeHeightLut,
+        baseNameWithoutExt(entry.fileName),
+        range
       );
       return { blob, ext: 'obj.zip' };
     }
@@ -55,11 +86,21 @@ export async function exportSingleToBlob(
       return { blob, ext: 'xyz' };
     }
     case 'csv': {
-      const { blob } = exportCsv(processed, entry.scan.metadata, options.csv);
+      const { blob } = exportCsv(processed, scan.metadata, options.csv);
       return { blob, ext: 'csv' };
     }
     case 'images': {
-      const blob = await exportHeightPng(processed, colormap, entry.scan.nativeHeightLut);
+      const range = options.images.matchViewportContrast ? displayRangeConfig : null;
+      const scaleBar = options.images.burnScaleBar
+        ? { xStep: processed.xStep, unit: processed.unit }
+        : null;
+      const blob = await exportHeightPng(
+        processed,
+        colormap,
+        scan.nativeHeightLut,
+        range,
+        scaleBar
+      );
       return { blob, ext: 'height.png' };
     }
   }
@@ -70,7 +111,8 @@ export async function exportBatchZip(
   format: ExportFormat,
   options: ExportOptions,
   colormap: ColormapName,
-  onProgress?: (done: number, total: number, fileName: string) => void
+  onProgress?: (done: number, total: number, fileName: string) => void,
+  displayRangeConfig?: DisplayRangeConfig | null
 ): Promise<Blob> {
   const filesMap: Record<string, Uint8Array> = {};
   const usedNames = new Map<string, number>();
@@ -79,12 +121,13 @@ export async function exportBatchZip(
     const entry = entries[i];
     onProgress?.(i, entries.length, entry.fileName);
 
-    const processed = entry.processed ?? processScan(entry.scan, entry.settings);
+    const { scan, processed } = await ensureHydratedScan(entry);
     const { blob, ext } = await exportSingleToBlob(
-      { ...entry, processed },
+      { ...entry, scan, processed },
       format,
       options,
-      colormap
+      colormap,
+      displayRangeConfig
     );
 
     const rawBase = baseNameWithoutExt(entry.fileName);
@@ -94,10 +137,9 @@ export async function exportBatchZip(
 
     filesMap[`${uniqueBase}.${ext}`] = new Uint8Array(await blob.arrayBuffer());
 
-    // Also include metadata json & 32-bit height TIFF when batching images
     if (format === 'images') {
       const tiffBlob = exportHeightTiff(processed, 32);
-      const metaBlob = exportMetadataJson(entry.scan, processed);
+      const metaBlob = exportMetadataJson(scan, processed);
       filesMap[`${uniqueBase}.height32.tif`] = new Uint8Array(await tiffBlob.arrayBuffer());
       filesMap[`${uniqueBase}.metadata.json`] = new Uint8Array(await metaBlob.arrayBuffer());
     }

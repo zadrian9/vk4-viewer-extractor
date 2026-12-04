@@ -2,6 +2,7 @@ export type UnitType = 'um' | 'mm' | 'nm';
 export type ZOriginMode = 'min' | 'mean' | 'raw';
 export type LevelingMode = 'none' | 'plane' | 'three-point';
 export type GaussianFilterMode = 'none' | 'lowpass' | 'highpass';
+export type ThemeMode = 'dark' | 'light';
 export type ColormapName =
   | 'turbo'
   | 'viridis'
@@ -27,6 +28,21 @@ export interface RoiRect {
   y1: number;
 }
 
+export interface Vk4AssemblyInfo {
+  size: number;
+  isStitched: boolean;
+  stageX: number;
+  stageY: number;
+}
+
+export interface Vk4EmbeddedLine {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  label?: string;
+}
+
 export interface Vk4Metadata {
   fileName: string;
   sourceFormat: 'vk4' | 'vk6' | 'demo';
@@ -50,6 +66,9 @@ export interface Vk4Metadata {
   lightBpp: number;
   paletteMinRaw: number;
   paletteMaxRaw: number;
+  assemblyInfo?: Vk4AssemblyInfo | null;
+  hasLineMeasure?: boolean;
+  embeddedLines?: Vk4EmbeddedLine[];
 }
 
 export interface Vk4Scan {
@@ -94,8 +113,31 @@ export interface SurfaceStats {
   sz: number;
   sa: number;
   sq: number;
+  sp: number;
+  sv: number;
+  ssk: number;
+  sku: number;
+  sdr: number;
   validCount: number;
   totalCount: number;
+}
+
+export interface BearingCurveData {
+  points: { mrPct: number; height: number }[];
+  smr10: number;
+  smr50: number;
+  smr90: number;
+  skCore: number;
+}
+
+export interface VolumeResult {
+  projectedArea: number;
+  positiveVol: number;
+  negativeVol: number;
+  netVol: number;
+  pixelCount: number;
+  meanZ: number;
+  datumZ: number;
 }
 
 export interface ProcessedScan {
@@ -138,6 +180,7 @@ export interface TexturedMeshExportOptions {
   downsample: number;
   downsampleMethod: 'average' | 'subsample';
   textureSource: 'rgb' | 'height';
+  matchViewportContrast: boolean;
 }
 
 export interface StlExportOptions {
@@ -164,21 +207,40 @@ export interface CsvExportOptions {
   precision: number;
 }
 
+export interface ImageExportOptions {
+  matchViewportContrast: boolean;
+  burnScaleBar: boolean;
+}
+
 export interface ExportOptions {
   activeTab: ExportFormat;
   stl: StlExportOptions;
   textured: TexturedMeshExportOptions;
   pointCloud: PointCloudExportOptions;
   csv: CsvExportOptions;
+  images: ImageExportOptions;
+}
+
+export type QcMetric = 'sz' | 'sa' | 'sq' | 'sdr' | 'sp' | 'sv';
+
+export interface QcRule {
+  id: string;
+  metric: QcMetric;
+  enabled: boolean;
+  min: number | null;
+  max: number | null;
 }
 
 export interface LoadedFileEntry {
   id: string;
   fileName: string;
   fileSize: number;
-  scan: Vk4Scan;
+  metadata: Vk4Metadata;
+  scan: Vk4Scan | null;
   settings: ProcessingSettings;
   processed: ProcessedScan | null;
   rawBlob?: Blob | null;
+  thumbnailUrl?: string | null;
+  hydrated: boolean;
   updatedAt: number;
 }

@@ -1,4 +1,5 @@
 import {
+  BearingCurveData,
   DisplayRangeConfig,
   GaussianFilterMode,
   PixelPoint,
@@ -10,6 +11,7 @@ import {
   SurfaceStats,
   UnitType,
   Vk4Scan,
+  VolumeResult,
 } from '../types/vk4';
 
 export function createDefaultSettings(): ProcessingSettings {
@@ -281,7 +283,13 @@ export function clampRoi(roi: RoiRect | null, width: number, height: number): Ro
   return { x0, y0, x1, y1 };
 }
 
-export function computeSurfaceStats(z: Float32Array): SurfaceStats {
+export function computeSurfaceStats(
+  z: Float32Array,
+  width = 0,
+  height = 0,
+  xStep = 1,
+  yStep = 1
+): SurfaceStats {
   let min = Infinity;
   let max = -Infinity;
   let sum = 0;
@@ -305,6 +313,11 @@ export function computeSurfaceStats(z: Float32Array): SurfaceStats {
       sz: 0,
       sa: 0,
       sq: 0,
+      sp: 0,
+      sv: 0,
+      ssk: 0,
+      sku: 0,
+      sdr: 0,
       validCount: 0,
       totalCount,
     };
@@ -313,12 +326,54 @@ export function computeSurfaceStats(z: Float32Array): SurfaceStats {
   const mean = sum / validCount;
   let absDevSum = 0;
   let sqDevSum = 0;
+  let cubeDevSum = 0;
+  let quadDevSum = 0;
   for (let i = 0; i < totalCount; i++) {
     const v = z[i];
     if (!Number.isFinite(v)) continue;
     const d = v - mean;
+    const d2 = d * d;
     absDevSum += Math.abs(d);
-    sqDevSum += d * d;
+    sqDevSum += d2;
+    cubeDevSum += d2 * d;
+    quadDevSum += d2 * d2;
+  }
+
+  const sq = Math.sqrt(sqDevSum / validCount);
+  const ssk = sq > 1e-12 ? cubeDevSum / validCount / (sq * sq * sq) : 0;
+  const sku = sq > 1e-12 ? quadDevSum / validCount / (sq * sq * sq * sq) : 0;
+
+  // ISO 25178 Sdr: developed interfacial area ratio (%)
+  let sdr = 0;
+  if (width >= 2 && height >= 2 && xStep > 0 && yStep > 0) {
+    let area3d = 0;
+    let areaProj = 0;
+    const triProj = 0.5 * xStep * yStep;
+    for (let r = 0; r < height - 1; r++) {
+      const r0 = r * width;
+      const r1 = (r + 1) * width;
+      for (let c = 0; c < width - 1; c++) {
+        const z00 = z[r0 + c];
+        const z10 = z[r0 + c + 1];
+        const z01 = z[r1 + c];
+        const z11 = z[r1 + c + 1];
+        if (Number.isFinite(z00) && Number.isFinite(z01) && Number.isFinite(z10)) {
+          const dzx = (z10 - z00) * yStep;
+          const dzy = (z01 - z00) * xStep;
+          area3d += 0.5 * Math.hypot(dzx, dzy, xStep * yStep);
+          areaProj += triProj;
+        }
+        if (Number.isFinite(z10) && Number.isFinite(z01) && Number.isFinite(z11)) {
+          const dzx = (z11 - z01) * yStep;
+          const dzy = (z11 - z10) * xStep;
+          area3d += 0.5 * Math.hypot(dzx, dzy, xStep * yStep);
+          areaProj += triProj;
+        }
+      }
+    }
+    if (areaProj > 0) {
+      sdr = Math.max(0, ((area3d - areaProj) / areaProj) * 100);
+    }
   }
 
   return {
@@ -327,7 +382,12 @@ export function computeSurfaceStats(z: Float32Array): SurfaceStats {
     mean,
     sz: max - min,
     sa: absDevSum / validCount,
-    sq: Math.sqrt(sqDevSum / validCount),
+    sq,
+    sp: max - mean,
+    sv: mean - min,
+    ssk,
+    sku,
+    sdr,
     validCount,
     totalCount,
   };
@@ -463,7 +523,9 @@ export function processScan(
     }
   }
 
-  const stats = computeSurfaceStats(zOut);
+  const outXStep = dxUm * unitMult * stride;
+  const outYStep = dyUm * unitMult * stride;
+  const stats = computeSurfaceStats(zOut, outW, outH, outXStep, outYStep);
   const appliedTilt = planeCoeffs
     ? {
         xDeg: Math.atan(planeCoeffs[0]) * (180 / Math.PI),
@@ -475,8 +537,8 @@ export function processScan(
   return {
     width: outW,
     height: outH,
-    xStep: dxUm * unitMult * stride,
-    yStep: dyUm * unitMult * stride,
+    xStep: outXStep,
+    yStep: outYStep,
     unit: settings.unit,
     z: zOut,
     rgb: rgbOut,
@@ -636,4 +698,137 @@ export function computeDisplayRange(
     return { min: stats.min, max: stats.max };
   }
   return { min: pMin, max: pMax };
+}
+
+export function computeBearingCurve(
+  z: Float32Array,
+  stats: SurfaceStats
+): BearingCurveData {
+  const step = Math.max(1, Math.floor(z.length / 32768));
+  const vals: number[] = [];
+  for (let i = 0; i < z.length; i += step) {
+    const v = z[i];
+    if (Number.isFinite(v)) vals.push(v);
+  }
+  if (vals.length === 0) {
+    return {
+      points: Array.from({ length: 51 }, (_, i) => ({ mrPct: i * 2, height: 0 })),
+      smr10: 0,
+      smr50: 0,
+      smr90: 0,
+      skCore: 0,
+    };
+  }
+  // Sort descending (0% = highest peak, 100% = deepest pit)
+  vals.sort((a, b) => b - a);
+  const n = vals.length;
+  const atPct = (pct: number) => vals[Math.min(n - 1, Math.max(0, Math.round((pct / 100) * (n - 1))))];
+
+  const points: { mrPct: number; height: number }[] = [];
+  for (let i = 0; i <= 50; i++) {
+    const mrPct = i * 2;
+    points.push({ mrPct, height: atPct(mrPct) });
+  }
+  const smr10 = atPct(10);
+  const smr50 = atPct(50);
+  const smr90 = atPct(90);
+  return {
+    points,
+    smr10,
+    smr50,
+    smr90,
+    skCore: Number.isFinite(smr10) && Number.isFinite(smr90) ? smr10 - smr90 : stats.sz,
+  };
+}
+
+function pointInPolygon(col: number, row: number, poly: PixelPoint[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].col;
+    const yi = poly[i].row;
+    const xj = poly[j].col;
+    const yj = poly[j].row;
+    const intersect =
+      yi > row !== yj > row &&
+      col < ((xj - xi) * (row - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function computeEnclosedVolume(
+  processed: ProcessedScan,
+  polygon: PixelPoint[],
+  datumMode: 'zero' | 'mean'
+): VolumeResult {
+  if (polygon.length < 3) {
+    return {
+      projectedArea: 0,
+      positiveVol: 0,
+      negativeVol: 0,
+      netVol: 0,
+      pixelCount: 0,
+      meanZ: 0,
+      datumZ: 0,
+    };
+  }
+
+  const { width, height, xStep, yStep, z } = processed;
+  let minC = width - 1,
+    maxC = 0,
+    minR = height - 1,
+    maxR = 0;
+  for (const p of polygon) {
+    if (p.col < minC) minC = Math.max(0, Math.floor(p.col));
+    if (p.col > maxC) maxC = Math.min(width - 1, Math.ceil(p.col));
+    if (p.row < minR) minR = Math.max(0, Math.floor(p.row));
+    if (p.row > maxR) maxR = Math.min(height - 1, Math.ceil(p.row));
+  }
+
+  const vals: number[] = [];
+  let sumZ = 0;
+  for (let r = minR; r <= maxR; r++) {
+    const rowOff = r * width;
+    for (let c = minC; c <= maxC; c++) {
+      if (!pointInPolygon(c + 0.5, r + 0.5, polygon)) continue;
+      const zv = z[rowOff + c];
+      if (!Number.isFinite(zv)) continue;
+      vals.push(zv);
+      sumZ += zv;
+    }
+  }
+
+  if (vals.length === 0) {
+    return {
+      projectedArea: 0,
+      positiveVol: 0,
+      negativeVol: 0,
+      netVol: 0,
+      pixelCount: 0,
+      meanZ: 0,
+      datumZ: 0,
+    };
+  }
+
+  const meanZ = sumZ / vals.length;
+  const datumZ = datumMode === 'mean' ? meanZ : 0;
+  const cellArea = xStep * yStep;
+
+  let positiveVol = 0;
+  let negativeVol = 0;
+  for (const zv of vals) {
+    const diff = zv - datumZ;
+    if (diff >= 0) positiveVol += diff * cellArea;
+    else negativeVol += -diff * cellArea;
+  }
+
+  return {
+    projectedArea: vals.length * cellArea,
+    positiveVol,
+    negativeVol,
+    netVol: positiveVol - negativeVol,
+    pixelCount: vals.length,
+    meanZ,
+    datumZ,
+  };
 }
