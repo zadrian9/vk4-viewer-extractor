@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   Archive,
   Database,
+  Download,
   FolderOpen,
   Globe,
   HardDrive,
@@ -30,6 +31,8 @@ interface StorageHeaderControlsProps {
   onReconnectFolder: () => void;
   onReloadFromFolder: () => void;
   onOpenSettings: () => void;
+  canInstall?: boolean;
+  onInstallApp?: () => void;
 }
 
 export const StorageHeaderControls: React.FC<StorageHeaderControlsProps> = ({
@@ -40,6 +43,8 @@ export const StorageHeaderControls: React.FC<StorageHeaderControlsProps> = ({
   onReconnectFolder,
   onReloadFromFolder,
   onOpenSettings,
+  canInstall,
+  onInstallApp,
 }) => {
   const saveBadge = (() => {
     switch (saveState) {
@@ -103,6 +108,17 @@ export const StorageHeaderControls: React.FC<StorageHeaderControlsProps> = ({
         <RefreshCw className="w-3 h-3" />
         Reload
       </button>
+
+      {canInstall && onInstallApp && (
+        <button
+          onClick={onInstallApp}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/50 text-sky-300 text-[11px] font-medium cursor-pointer"
+          title="Install VK4 Viewer as an offline desktop/PWA app"
+        >
+          <Download className="w-3 h-3" />
+          Install App
+        </button>
+      )}
     </div>
   );
 };

@@ -68,6 +68,7 @@ npm run build:single
 
 ## License
 
-Licensed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) for details.
+- **Open Source License:** Licensed under the **GNU Affero General Public License v3.0 (AGPLv3)** — see [`LICENSE`](LICENSE) for the full text.
+- **Commercial License:** Proprietary or closed-source commercial use requires a separate Commercial License. Please contact `@zadrian9` on GitHub for licensing inquiries.
 
 *Disclaimer: This is an independent open-source utility and is not affiliated with, endorsed by, or supported by Keyence Corporation.*

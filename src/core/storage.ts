@@ -39,7 +39,8 @@ export const APP_SLUG = 'vk4viewer';
 const DB_NAME = 'vk4-viewer-db';
 const DB_VERSION = 1;
 const RECORD_EXT = `.${APP_SLUG}.json`;
-const STORAGE_MODE_KEY = 'storage_mode';
+const STORAGE_MODE_KEY = 'vk4_storage_mode';
+const LEGACY_STORAGE_MODE_KEY = 'storage_mode';
 const STORAGE_INIT_KEY = 'vk4_storage_initialized';
 const SYNC_CHANNEL_NAME = 'vk4-viewer-sync';
 
@@ -103,7 +104,9 @@ function txDone(tx: IDBTransaction): Promise<void> {
 // ---------- Mode & Initialization Preferences ----------
 export function getSavedStorageMode(): StorageMode {
   try {
-    const raw = localStorage.getItem(STORAGE_MODE_KEY);
+    const raw =
+      localStorage.getItem(STORAGE_MODE_KEY) ??
+      localStorage.getItem(LEGACY_STORAGE_MODE_KEY);
     return raw === 'folder' ? 'folder' : 'browser';
   } catch {
     return 'browser';
@@ -113,6 +116,7 @@ export function getSavedStorageMode(): StorageMode {
 export function setSavedStorageMode(mode: StorageMode): void {
   try {
     localStorage.setItem(STORAGE_MODE_KEY, mode);
+    localStorage.removeItem(LEGACY_STORAGE_MODE_KEY);
   } catch {
     // ignore storage errors in restricted contexts
   }
@@ -229,6 +233,7 @@ export async function clearBrowserCacheOnly(): Promise<void> {
   } finally {
     try {
       localStorage.removeItem(STORAGE_MODE_KEY);
+      localStorage.removeItem(LEGACY_STORAGE_MODE_KEY);
       localStorage.removeItem(STORAGE_INIT_KEY);
     } catch {
       // ignore

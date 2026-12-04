@@ -2,6 +2,7 @@
   "name": "VK4 Viewer & Extractor",
   "short_name": "VK4 Viewer",
   "description": "Local-first Keyence .vk4 and .vk6 3D confocal surface viewer and mesh/point exporter.",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -93,6 +93,11 @@ import {
 
 type ViewLayout = 'split' | '3d' | '2d' | 'compare';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
   activeTab: 'stl',
   stl: {
@@ -228,6 +233,54 @@ export default function App() {
   );
   const [showStorageModal, setShowStorageModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [swUpdateReg, setSwUpdateReg] = useState<ServiceWorkerRegistration | null>(null);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => setInstallPrompt(null);
+    const onSwUpdate = (e: Event) => {
+      const reg = (e as CustomEvent<{ registration?: ServiceWorkerRegistration }>).detail?.registration;
+      if (reg) setSwUpdateReg(reg);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    window.addEventListener('vk4-sw-update', onSwUpdate);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+      window.removeEventListener('vk4-sw-update', onSwUpdate);
+    };
+  }, []);
+
+  const handleInstallApp = useCallback(async () => {
+    if (!installPrompt) return;
+    try {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+    } finally {
+      setInstallPrompt(null);
+    }
+  }, [installPrompt]);
+
+  const handleApplySwUpdate = useCallback(() => {
+    const waiting = swUpdateReg?.waiting;
+    if (!waiting) {
+      window.location.reload();
+      return;
+    }
+    let reloaded = false;
+    const onCtrlChange = () => {
+      if (reloaded) return;
+      reloaded = true;
+      window.location.reload();
+    };
+    navigator.serviceWorker?.addEventListener('controllerchange', onCtrlChange, { once: true });
+    waiting.postMessage({ type: 'SKIP_WAITING' });
+  }, [swUpdateReg]);
 
   // Refs for debounced saves & lifecycle flush
   const filesRef = useRef<LoadedFileEntry[]>(files);
@@ -1279,6 +1332,8 @@ export default function App() {
               if (dirHandle) void reconcileAndLoadFolder(dirHandle);
             }}
             onOpenSettings={() => setShowStorageModal(true)}
+            canInstall={Boolean(installPrompt)}
+            onInstallApp={() => void handleInstallApp()}
           />
 
           {/* Global Colormap + 2-98% Contrast Clamp */}
@@ -1717,6 +1772,26 @@ export default function App() {
       {toastMsg && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-slate-900 border border-sky-500/50 text-xs text-slate-100 shadow-2xl">
           {toastMsg}
+        </div>
+      )}
+
+      {/* Non-intrusive PWA Update Banner */}
+      {swUpdateReg && (
+        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-3 py-2 rounded-lg bg-slate-900 border border-sky-500/60 text-xs text-slate-100 shadow-2xl">
+          <span>New update available</span>
+          <button
+            onClick={handleApplySwUpdate}
+            className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer"
+          >
+            Reload
+          </button>
+          <button
+            onClick={() => setSwUpdateReg(null)}
+            className="text-slate-400 hover:text-slate-200 cursor-pointer"
+            title="Dismiss"
+          >
+            ×
+          </button>
         </div>
       )}
 
