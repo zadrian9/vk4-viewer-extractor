@@ -203,6 +203,11 @@ export default function App() {
   });
   const [fitTrigger, setFitTrigger] = useState<number>(0);
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+  const [shortcutsPos, setShortcutsPos] = useState<{ top: number; right: number }>({
+    top: 48,
+    right: 12,
+  });
+  const shortcutsBtnRef = useRef<HTMLButtonElement>(null);
   const [colormap, setColormap] = useState<ColormapName>('turbo');
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const processSeqRef = useRef<Map<string, number>>(new Map());
@@ -1370,46 +1375,30 @@ export default function App() {
               2–98%
             </button>
 
-            <div className="relative">
-              <button
-                onClick={() => setShowShortcuts((s) => !s)}
-                className="p-1 rounded bg-slate-950 border border-slate-700 text-slate-400 hover:text-sky-300 cursor-pointer"
-                title="Keyboard shortcuts"
-              >
-                <HelpCircle className="w-3.5 h-3.5" />
-              </button>
-              {showShortcuts && (
-                <div className="absolute right-0 mt-1.5 w-56 p-2.5 rounded-lg bg-slate-900 border border-slate-700 shadow-2xl z-50 text-[11px] space-y-1 font-mono">
-                  <div className="font-sans font-semibold text-slate-200 mb-1">
-                    Keyboard Shortcuts
-                  </div>
-                  <div className="flex justify-between text-slate-300">
-                    <span className="text-sky-300">1 – 6</span>
-                    <span>Pan / ROI / Prof / Ruler / 3-Pt / Vol</span>
-                  </div>
-                  <div className="flex justify-between text-slate-300">
-                    <span className="text-sky-300">Ctrl+Z / Y</span>
-                    <span>Undo / Redo calibration</span>
-                  </div>
-                  <div className="flex justify-between text-slate-300">
-                    <span className="text-sky-300">[ / ]</span>
-                    <span>Toggle Left / Right sidebars</span>
-                  </div>
-                  <div className="flex justify-between text-slate-300">
-                    <span className="text-sky-300">F</span>
-                    <span>Fit 2D view</span>
-                  </div>
-                  <div className="flex justify-between text-slate-300">
-                    <span className="text-sky-300">V</span>
-                    <span>Cycle Split / 3D / 2D / Cmp</span>
-                  </div>
-                  <div className="flex justify-between text-slate-300">
-                    <span className="text-sky-300">Esc</span>
-                    <span>Clear overlays &amp; reset tool</span>
-                  </div>
-                </div>
-              )}
-            </div>
+            <button
+              ref={shortcutsBtnRef}
+              onClick={() => {
+                setShowShortcuts((s) => {
+                  const next = !s;
+                  if (next && shortcutsBtnRef.current) {
+                    const rect = shortcutsBtnRef.current.getBoundingClientRect();
+                    setShortcutsPos({
+                      top: Math.round(rect.bottom + 6),
+                      right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+                    });
+                  }
+                  return next;
+                });
+              }}
+              className={`p-1 rounded border transition cursor-pointer ${
+                showShortcuts
+                  ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                  : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-sky-300'
+              }`}
+              title="Keyboard shortcuts"
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+            </button>
 
             <button
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -1767,6 +1756,55 @@ export default function App() {
         onImportBackup={handleImportBackup}
         onClearBrowserCache={handleClearBrowserCache}
       />
+
+      {/* Keyboard Shortcuts Floating Popover (outside header scroll box) */}
+      {showShortcuts && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setShowShortcuts(false)}
+          />
+          <div
+            style={{ top: shortcutsPos.top, right: shortcutsPos.right }}
+            className="fixed z-50 w-72 max-w-[calc(100vw-16px)] p-3 rounded-lg bg-slate-900 border border-slate-700 shadow-2xl text-[11px] space-y-1.5 font-mono"
+          >
+            <div className="flex items-center justify-between font-sans font-semibold text-slate-200 mb-1">
+              <span>Keyboard Shortcuts</span>
+              <button
+                onClick={() => setShowShortcuts(false)}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer leading-none px-1"
+                title="Close"
+              >
+                ×
+              </button>
+            </div>
+            <div className="flex justify-between gap-3 text-slate-300">
+              <span className="text-sky-300 shrink-0">1 – 6</span>
+              <span className="text-right">Pan / ROI / Prof / Ruler / 3-Pt / Vol</span>
+            </div>
+            <div className="flex justify-between gap-3 text-slate-300">
+              <span className="text-sky-300 shrink-0">Ctrl+Z / Y</span>
+              <span className="text-right">Undo / Redo calibration</span>
+            </div>
+            <div className="flex justify-between gap-3 text-slate-300">
+              <span className="text-sky-300 shrink-0">[ / ]</span>
+              <span className="text-right">Toggle Left / Right sidebars</span>
+            </div>
+            <div className="flex justify-between gap-3 text-slate-300">
+              <span className="text-sky-300 shrink-0">F</span>
+              <span className="text-right">Fit 2D view</span>
+            </div>
+            <div className="flex justify-between gap-3 text-slate-300">
+              <span className="text-sky-300 shrink-0">V</span>
+              <span className="text-right">Cycle Split / 3D / 2D / Cmp</span>
+            </div>
+            <div className="flex justify-between gap-3 text-slate-300">
+              <span className="text-sky-300 shrink-0">Esc</span>
+              <span className="text-right">Clear overlays &amp; reset tool</span>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Toast Notification */}
       {toastMsg && (
