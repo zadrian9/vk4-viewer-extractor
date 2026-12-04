@@ -63,13 +63,13 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy));
           return res;
         })
-        .catch(() => caches.match('./index.html', { ignoreSearch: true }))
+        .catch(() => caches.match('./index.html', { ignoreSearch: true, cacheName: CACHE_NAME }))
     );
     return;
   }
 
   event.respondWith(
-    caches.match(req).then((cached) => {
+    caches.match(req, { cacheName: CACHE_NAME }).then((cached) => {
       if (cached) return cached;
       return fetch(req).then((res) => {
         if (res.ok) {
